@@ -14,22 +14,17 @@ async function bootstrap() {
   });
 
 
-app.enableCors({
-  origin: true,
-  credentials: true,
-});
+  const corsOrigins = (process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
 
-// const origins = (process.env.CORS_ORIGINS || '')
-//   .split(',')
-//   .map(origin => origin.trim())
-//   .filter(Boolean);
-
-// app.enableCors({
-//   origin: origins,
-//   credentials: true,
-//   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-//   allowedHeaders: ['Content-Type', 'Authorization'],
-// });
+  app.enableCors({
+    origin: corsOrigins.length > 0 ? corsOrigins : true,
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  });
 
 
   // Security headers
@@ -64,8 +59,9 @@ const config = new DocumentBuilder()
 const document = SwaggerModule.createDocument(app, config);
 
 SwaggerModule.setup('api', app, document);
-  await app.listen(process.env.PORT ?? 3000);
-   console.log(`🚀 Server: http://localhost:${process.env.PORT ?? 3000}`);
-  console.log(`📘 Swagger: http://localhost:${process.env.PORT ?? 3000}/api`);
+  const port = process.env.PORT ?? 3000;
+  await app.listen(port, '0.0.0.0');
+  console.log(`🚀 Server listening on 0.0.0.0:${port}`);
+  console.log(`📘 Swagger: http://localhost:${port}/api`);
 }
 bootstrap();

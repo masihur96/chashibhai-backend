@@ -9,7 +9,7 @@ export default defineConfig({
     path: "prisma/migrations",
   },
   datasource: {
-    // মাইগ্রেশনের জন্য আমরা সরাসরি Direct URL ব্যবহার করব (PgBouncer bypassed)
-    url: process.env["DIRECT_URL"],
+    // Use DIRECT_URL when available (e.g. Supabase PgBouncer bypass), otherwise fall back to DATABASE_URL
+    url: process.env["DIRECT_URL"] ?? process.env["DATABASE_URL"],
   },
 });
