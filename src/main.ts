@@ -13,40 +13,18 @@ async function bootstrap() {
     bufferLogs: true,
   });
 
-<<<<<<< HEAD
-
   const corsOrigins = (process.env.CORS_ORIGINS || '')
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);
 
+  // Enable CORS for configured origins or Flutter app origins (mobile & web)
   app.enableCors({
     origin: corsOrigins.length > 0 ? corsOrigins : true,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-  });
-
-=======
-  // Enable CORS for Flutter app origins (mobile & web)
-  app.enableCors({
-    origin: (origin, callback) => {
-      // Allow mobile apps (no origin) or any Flutter local/web origins
-      if (
-        !origin ||
-        origin.startsWith('http://localhost') ||
-        origin.startsWith('https://')
-      ) {
-        callback(null, true);
-      } else {
-        callback(null, true);
-      }
-    },
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
   });
->>>>>>> origin/Home_Development
 
   // Security headers
   app.use(
@@ -58,8 +36,8 @@ async function bootstrap() {
   // Compress HTTP responses
   app.use(compression());
 
-  // Global API Prefix
-  app.setGlobalPrefix('api');
+  // Global API Prefix (exclude /health for Railway healthcheck)
+  app.setGlobalPrefix('api', { exclude: ['health'] });
 
   // URI Versioning: prefix 'v', default version '1' -> /api/v1/...
   app.enableVersioning({
@@ -84,13 +62,6 @@ async function bootstrap() {
   app.useGlobalFilters(new HttpExceptionFilter());
   app.useGlobalInterceptors(new ResponseInterceptor());
 
-<<<<<<< HEAD
-SwaggerModule.setup('api', app, document);
-  const port = process.env.PORT ?? 3000;
-  await app.listen(port, '0.0.0.0');
-  console.log(`🚀 Server listening on 0.0.0.0:${port}`);
-  console.log(`📘 Swagger: http://localhost:${port}/api`);
-=======
   // Swagger Documentation Setup at /api/docs with JWT Bearer Auth
   const config = new DocumentBuilder()
     .setTitle('ChashiBhai API')
@@ -113,9 +84,8 @@ SwaggerModule.setup('api', app, document);
   SwaggerModule.setup('api/docs', app, document);
 
   const port = process.env.PORT ?? 3000;
-  await app.listen(port);
-  console.log(`🚀 Server: http://localhost:${port}`);
+  await app.listen(port, '0.0.0.0');
+  console.log(`🚀 Server listening on 0.0.0.0:${port}`);
   console.log(`📘 Swagger: http://localhost:${port}/api/docs`);
->>>>>>> origin/Home_Development
 }
 bootstrap();

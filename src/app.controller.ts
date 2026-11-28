@@ -11,6 +11,7 @@ export class AppController {
     return this.appService.getHello();
   }
 
+  @Version(VERSION_NEUTRAL)
   @Get('health')
   getHealth() {
     return {
