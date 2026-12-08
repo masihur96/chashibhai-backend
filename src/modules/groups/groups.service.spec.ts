@@ -658,4 +658,190 @@ describe('GroupsService', () => {
       );
     });
   });
+
+  // ─── 10. update ─────────────────────────────────────────────────────────────
+
+  describe('update', () => {
+    it('should throw NotFoundException if group does not exist', async () => {
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: null, error: { message: 'Not found' } }),
+      });
+
+      await expect(
+        service.update('grp-missing', 'user-1', { name: 'New Name' }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('should throw ForbiddenException if user is neither creator nor admin', async () => {
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({
+          data: { id: 'grp-1', created_by: 'creator-1', filled_quantity: 100 },
+          error: null,
+        }),
+      });
+
+      await expect(
+        service.update('grp-1', 'other-user', { name: 'New Name' }, 'BUYER'),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('should throw BadRequestException if targetQuantity is less than filledQuantity', async () => {
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({
+          data: { id: 'grp-1', created_by: 'creator-1', filled_quantity: 500 },
+          error: null,
+        }),
+      });
+
+      await expect(
+        service.update('grp-1', 'creator-1', { targetQuantity: 300 }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw BadRequestException if expiryDate is in the past', async () => {
+      const pastDate = new Date(Date.now() - 100000).toISOString();
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({
+          data: { id: 'grp-1', created_by: 'creator-1', filled_quantity: 100 },
+          error: null,
+        }),
+      });
+
+      await expect(
+        service.update('grp-1', 'creator-1', { expiryDate: pastDate }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should update buying group successfully by creator', async () => {
+      const existingGroup = {
+        id: 'grp-1',
+        name: 'Old Name',
+        product_name: 'Potato',
+        category: 'vegetables',
+        target_quantity: 1000,
+        filled_quantity: 200,
+        price_per_kg: 25,
+        delivery_location: 'Dhaka',
+        created_by: 'creator-1',
+        expiry_date: new Date(Date.now() + 10000000).toISOString(),
+        status: 'open',
+        created_at: new Date().toISOString(),
+      };
+      const updatedGroup = {
+        ...existingGroup,
+        name: 'Updated Name',
+        price_per_kg: 30,
+      };
+
+      const singleMock = jest
+        .fn()
+        .mockResolvedValueOnce({ data: existingGroup, error: null })
+        .mockResolvedValueOnce({ data: updatedGroup, error: null });
+
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: singleMock,
+      });
+
+      const result = await service.update('grp-1', 'creator-1', {
+        name: 'Updated Name',
+        pricePerKg: 30,
+      });
+
+      expect(result.name).toBe('Updated Name');
+      expect(result.pricePerKg).toBe(30);
+    });
+  });
+
+  // ─── 11. remove ─────────────────────────────────────────────────────────────
+
+  describe('remove', () => {
+    it('should throw NotFoundException if group does not exist', async () => {
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: null, error: { message: 'Not found' } }),
+      });
+
+      await expect(service.remove('grp-missing', 'user-1')).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('should throw ForbiddenException if user is neither creator nor admin', async () => {
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({
+          data: { id: 'grp-1', created_by: 'creator-1' },
+          error: null,
+        }),
+      });
+
+      await expect(
+        service.remove('grp-1', 'other-user', 'BUYER'),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('should delete buying group and its related records by creator', async () => {
+      const mockGroup = { id: 'grp-1', created_by: 'creator-1' };
+      const eqMock = jest.fn().mockReturnThis();
+      const deleteChain = {
+        delete: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockResolvedValue({ error: null }),
+      };
+
+      clientMock.from
+        .mockReturnValueOnce({
+          select: jest.fn().mockReturnThis(),
+          eq: eqMock,
+          single: jest.fn().mockResolvedValue({ data: mockGroup, error: null }),
+        })
+        .mockReturnValueOnce(deleteChain)
+        .mockReturnValueOnce(deleteChain)
+        .mockReturnValueOnce(deleteChain);
+
+      const result = await service.remove('grp-1', 'creator-1');
+
+      expect(result).toEqual({
+        success: true,
+        message: 'Buying group deleted successfully',
+      });
+      expect(clientMock.from).toHaveBeenCalledWith('group_messages');
+      expect(clientMock.from).toHaveBeenCalledWith('group_members');
+      expect(clientMock.from).toHaveBeenCalledWith('buying_groups');
+    });
+
+    it('should allow admin to delete any buying group', async () => {
+      const mockGroup = { id: 'grp-1', created_by: 'creator-1' };
+      const deleteChain = {
+        delete: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockResolvedValue({ error: null }),
+      };
+
+      clientMock.from
+        .mockReturnValueOnce({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest.fn().mockResolvedValue({ data: mockGroup, error: null }),
+        })
+        .mockReturnValueOnce(deleteChain)
+        .mockReturnValueOnce(deleteChain)
+        .mockReturnValueOnce(deleteChain);
+
+      const result = await service.remove('grp-1', 'admin-1', 'ADMIN');
+
+      expect(result.success).toBe(true);
+    });
+  });
 });

@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
   Delete,
   Body,
   Param,
@@ -21,6 +22,7 @@ import {
 import { GroupsService } from './groups.service';
 import {
   CreateGroupDto,
+  UpdateGroupDto,
   JoinGroupDto,
   CreateMessageDto,
   QueryGroupDto,
@@ -246,5 +248,49 @@ export class GroupsController {
       success: true,
       data: result,
     };
+  }
+
+  // ─── 10. PATCH /:id (Update buying group, Role: Creator / Admin) ────────────
+
+  @Patch(':id')
+  @UseGuards(RolesGuard)
+  @Roles(Role.BUYER, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Update a buying group (Creator or Admin only)',
+  })
+  @ApiParam({ name: 'id', description: 'Group UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Buying group updated successfully.',
+  })
+  async update(
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+    @Body() dto: UpdateGroupDto,
+  ) {
+    const { userId, role } = this.extractUser(user);
+    const updated = await this.groupsService.update(id, userId, dto, role);
+    return {
+      success: true,
+      data: updated,
+    };
+  }
+
+  // ─── 11. DELETE /:id (Delete buying group, Role: Creator / Admin) ───────────
+
+  @Delete(':id')
+  @UseGuards(RolesGuard)
+  @Roles(Role.BUYER, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Delete a buying group (Creator or Admin only)',
+  })
+  @ApiParam({ name: 'id', description: 'Group UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Buying group deleted successfully.',
+  })
+  async remove(@Param('id') id: string, @CurrentUser() user: any) {
+    const { userId, role } = this.extractUser(user);
+    return this.groupsService.remove(id, userId, role);
   }
 }

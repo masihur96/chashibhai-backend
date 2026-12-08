@@ -6,6 +6,7 @@ import { SupabaseService } from '../supabase/supabase.service';
 import { UnauthorizedException } from '@nestjs/common';
 import {
   CreateGroupDto,
+  UpdateGroupDto,
   JoinGroupDto,
   CreateMessageDto,
   QueryGroupDto,
@@ -27,6 +28,8 @@ describe('GroupsController', () => {
       getMessages: jest.fn(),
       sendMessage: jest.fn(),
       postDemand: jest.fn(),
+      update: jest.fn(),
+      remove: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -222,6 +225,50 @@ describe('GroupsController', () => {
       expect(groupsService.postDemand).toHaveBeenCalledWith(
         'grp-1',
         'creator-1',
+      );
+    });
+  });
+
+  describe('PATCH /:id (update)', () => {
+    it('should update a buying group', async () => {
+      const dto: UpdateGroupDto = { name: 'Updated Potato Bulk', pricePerKg: 30 };
+      const mockUpdated = { id: 'grp-1', name: 'Updated Potato Bulk', pricePerKg: 30 };
+      (groupsService.update as jest.Mock).mockResolvedValue(mockUpdated);
+
+      const result = await controller.update(
+        'grp-1',
+        { sub: 'creator-1', role: 'BUYER' },
+        dto,
+      );
+
+      expect(result).toEqual({ success: true, data: mockUpdated });
+      expect(groupsService.update).toHaveBeenCalledWith(
+        'grp-1',
+        'creator-1',
+        dto,
+        'BUYER',
+      );
+    });
+  });
+
+  describe('DELETE /:id (remove)', () => {
+    it('should delete a buying group', async () => {
+      const mockRes = {
+        success: true,
+        message: 'Buying group deleted successfully',
+      };
+      (groupsService.remove as jest.Mock).mockResolvedValue(mockRes);
+
+      const result = await controller.remove('grp-1', {
+        sub: 'creator-1',
+        role: 'BUYER',
+      });
+
+      expect(result).toEqual(mockRes);
+      expect(groupsService.remove).toHaveBeenCalledWith(
+        'grp-1',
+        'creator-1',
+        'BUYER',
       );
     });
   });

@@ -14,6 +14,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { GroupsGateway } from './groups.gateway';
 import {
   CreateGroupDto,
+  UpdateGroupDto,
   JoinGroupDto,
   CreateMessageDto,
   QueryGroupDto,
@@ -873,6 +874,175 @@ export class GroupsService {
       demand,
       group: this.formatGroup(updatedGroup),
       message: `Group converted to demand post #${demand.id} successfully.`,
+    };
+  }
+
+  // ─── 10. Update Buying Group (Creator or Admin Only) ─────────────────────────
+
+  async update(
+    groupId: string,
+    userId: string,
+    dto: UpdateGroupDto,
+    userRole?: string,
+  ): Promise<FormattedBuyingGroup> {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: existing, error: findErr } = await client
+      .from('buying_groups')
+      .select('*, profiles:created_by(id, name, phone, avatar_url, rating)')
+      .eq('id', groupId)
+      .single();
+
+    if (findErr || !existing) {
+      throw new NotFoundException(
+        `Buying group with ID "${groupId}" not found`,
+      );
+    }
+
+    const isCreator = existing.created_by === userId;
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+
+    if (!isCreator && !isAdmin) {
+      throw new ForbiddenException(
+        'Only the group creator or an admin can update this buying group',
+      );
+    }
+
+    const updatePayload: Record<string, any> = {};
+
+    if (dto.name !== undefined) {
+      const trimmed = dto.name.trim();
+      if (!trimmed) {
+        throw new BadRequestException('Group name cannot be empty');
+      }
+      updatePayload.name = trimmed;
+    }
+
+    const productName = dto.productName ?? dto.product_name;
+    if (productName !== undefined) {
+      const trimmed = productName.trim();
+      if (!trimmed) {
+        throw new BadRequestException('Product name cannot be empty');
+      }
+      updatePayload.product_name = trimmed;
+    }
+
+    if (dto.category !== undefined) {
+      const trimmed = dto.category.trim();
+      if (!trimmed) {
+        throw new BadRequestException('Category cannot be empty');
+      }
+      updatePayload.category = trimmed;
+    }
+
+    const targetQuantity = dto.targetQuantity ?? dto.target_quantity;
+    if (targetQuantity !== undefined) {
+      const numTarget = Number(targetQuantity);
+      const currentFilled = Number(existing.filled_quantity ?? 0);
+      if (numTarget < currentFilled) {
+        throw new BadRequestException(
+          `Target quantity (${numTarget}) cannot be less than current filled quantity (${currentFilled})`,
+        );
+      }
+      updatePayload.target_quantity = numTarget;
+    }
+
+    const pricePerKg = dto.pricePerKg ?? dto.price_per_kg;
+    if (pricePerKg !== undefined) {
+      updatePayload.price_per_kg = Number(pricePerKg);
+    }
+
+    const deliveryLocation = dto.deliveryLocation ?? dto.delivery_location;
+    if (deliveryLocation !== undefined) {
+      const trimmed = deliveryLocation.trim();
+      if (!trimmed) {
+        throw new BadRequestException('Delivery location cannot be empty');
+      }
+      updatePayload.delivery_location = trimmed;
+    }
+
+    const expiryDateStr = dto.expiryDate ?? dto.expiry_date;
+    if (expiryDateStr !== undefined) {
+      const expiryDate = new Date(expiryDateStr);
+      if (isNaN(expiryDate.getTime())) {
+        throw new BadRequestException('Invalid date format for expiryDate');
+      }
+      if (expiryDate <= new Date()) {
+        throw new BadRequestException('expiryDate must be in the future');
+      }
+      updatePayload.expiry_date = expiryDate.toISOString();
+    }
+
+    if (dto.status !== undefined) {
+      updatePayload.status = dto.status;
+    }
+
+    if (Object.keys(updatePayload).length === 0) {
+      return this.formatGroup(existing);
+    }
+
+    const { data: updated, error: updateErr } = await client
+      .from('buying_groups')
+      .update(updatePayload)
+      .eq('id', groupId)
+      .select('*, profiles:created_by(id, name, phone, avatar_url, rating)')
+      .single();
+
+    if (updateErr || !updated) {
+      this.logger.error(`Failed to update buying group ${groupId}`, updateErr);
+      throw new InternalServerErrorException('Failed to update buying group');
+    }
+
+    return this.formatGroup(updated);
+  }
+
+  // ─── 11. Delete Buying Group (Creator or Admin Only) ─────────────────────────
+
+  async remove(
+    groupId: string,
+    userId: string,
+    userRole?: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: existing, error: findErr } = await client
+      .from('buying_groups')
+      .select('*')
+      .eq('id', groupId)
+      .single();
+
+    if (findErr || !existing) {
+      throw new NotFoundException(
+        `Buying group with ID "${groupId}" not found`,
+      );
+    }
+
+    const isCreator = existing.created_by === userId;
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+
+    if (!isCreator && !isAdmin) {
+      throw new ForbiddenException(
+        'Only the group creator or an admin can delete this buying group',
+      );
+    }
+
+    // Clean up related messages and members before deleting the group
+    await client.from('group_messages').delete().eq('group_id', groupId);
+    await client.from('group_members').delete().eq('group_id', groupId);
+
+    const { error: deleteErr } = await client
+      .from('buying_groups')
+      .delete()
+      .eq('id', groupId);
+
+    if (deleteErr) {
+      this.logger.error(`Failed to delete buying group ${groupId}`, deleteErr);
+      throw new InternalServerErrorException('Failed to delete buying group');
+    }
+
+    return {
+      success: true,
+      message: 'Buying group deleted successfully',
     };
   }
 }
