@@ -40,8 +40,6 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Role } from '@prisma/client';
 
 @ApiTags('Products')
-@ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
 @Controller('products')
 export class ProductsController {
   constructor(private readonly productsService: ProductsService) {}
@@ -57,8 +55,9 @@ export class ProductsController {
   // ─── 1. POST / (Create product listing, Role: Farmer) ──────────────────────
 
   @Post()
+  @ApiBearerAuth()
   @HttpCode(HttpStatus.CREATED)
-  @UseGuards(RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.FARMER, Role.ADMIN)
   @ApiOperation({ summary: 'Create a new product listing (Farmer role only)' })
   @ApiResponse({
@@ -119,7 +118,8 @@ export class ProductsController {
   // ─── 3. GET /my (Farmer's own products, Role: Farmer) ───────────────────────
 
   @Get('my')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.FARMER, Role.ADMIN)
   @ApiOperation({ summary: "Get authenticated farmer's own products" })
   @ApiResponse({
@@ -178,7 +178,8 @@ export class ProductsController {
   // ─── 6. PATCH /:id (Update product, Role: Farmer/Owner) ────────────────────
 
   @Patch(':id')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.FARMER, Role.ADMIN)
   @ApiOperation({ summary: 'Update product listing (Owner farmer only)' })
   @ApiParam({ name: 'id', description: 'Product UUID' })
@@ -202,7 +203,8 @@ export class ProductsController {
   // ─── 7. DELETE /:id (Delete product, Role: Farmer/Owner) ───────────────────
 
   @Delete(':id')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.FARMER, Role.ADMIN)
   @ApiOperation({ summary: 'Delete product listing (Owner farmer only)' })
   @ApiParam({ name: 'id', description: 'Product UUID' })
@@ -218,7 +220,8 @@ export class ProductsController {
   // ─── 8. POST /:id/image (Upload product image, Role: Farmer/Owner) ─────────
 
   @Post(':id/image')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.FARMER, Role.ADMIN)
   @ApiOperation({
     summary:
@@ -293,6 +296,8 @@ export class ProductsController {
   // ─── 10. POST /upload (Upload product image files, Role: Any Authenticated) ──
 
   @Post('upload')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:

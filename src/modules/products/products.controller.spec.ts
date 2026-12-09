@@ -1,6 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { ProductsController } from './products.controller';
 import { ProductsService } from './products.service';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
 import { TradeType } from './dto/create-product.dto';
 
 describe('ProductsController', () => {
@@ -35,6 +38,77 @@ describe('ProductsController', () => {
 
   it('should be defined', () => {
     expect(controller).toBeDefined();
+  });
+
+  describe('Auth guards (public browse vs protected actions)', () => {
+    it('should not require authentication at class level or on browse/detail routes', () => {
+      expect(
+        Reflect.getMetadata(GUARDS_METADATA, ProductsController),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          ProductsController.prototype.findAll,
+        ),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          ProductsController.prototype.findByCategory,
+        ),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          ProductsController.prototype.findOne,
+        ),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          ProductsController.prototype.getImage,
+        ),
+      ).toBeUndefined();
+    });
+
+    it('should require JwtAuthGuard (and RolesGuard where applicable) on user actions', () => {
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          ProductsController.prototype.create,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          ProductsController.prototype.getMyProducts,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          ProductsController.prototype.update,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          ProductsController.prototype.remove,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          ProductsController.prototype.uploadImage,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          ProductsController.prototype.uploadImages,
+        ),
+      ).toEqual([JwtAuthGuard]);
+    });
   });
 
   describe('POST /', () => {

@@ -1,8 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { GroupsController } from './groups.controller';
 import { GroupsService } from './groups.service';
 import { MemberGuard } from './member.guard';
 import { SupabaseService } from '../supabase/supabase.service';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
 import { UnauthorizedException } from '@nestjs/common';
 import {
   CreateGroupDto,
@@ -59,6 +62,38 @@ describe('GroupsController', () => {
 
   it('should be defined', () => {
     expect(controller).toBeDefined();
+  });
+
+  describe('Auth guards', () => {
+    it('should allow public browsing of open groups and protect member/buyer actions', () => {
+      expect(
+        Reflect.getMetadata(GUARDS_METADATA, GroupsController),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          GroupsController.prototype.findAll,
+        ),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(GUARDS_METADATA, GroupsController.prototype.create),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          GroupsController.prototype.findMyGroups,
+        ),
+      ).toEqual([JwtAuthGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          GroupsController.prototype.findOne,
+        ),
+      ).toEqual([JwtAuthGuard, MemberGuard]);
+      expect(
+        Reflect.getMetadata(GUARDS_METADATA, GroupsController.prototype.join),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+    });
   });
 
   describe('POST / (create)', () => {
@@ -231,8 +266,15 @@ describe('GroupsController', () => {
 
   describe('PATCH /:id (update)', () => {
     it('should update a buying group', async () => {
-      const dto: UpdateGroupDto = { name: 'Updated Potato Bulk', pricePerKg: 30 };
-      const mockUpdated = { id: 'grp-1', name: 'Updated Potato Bulk', pricePerKg: 30 };
+      const dto: UpdateGroupDto = {
+        name: 'Updated Potato Bulk',
+        pricePerKg: 30,
+      };
+      const mockUpdated = {
+        id: 'grp-1',
+        name: 'Updated Potato Bulk',
+        pricePerKg: 30,
+      };
       (groupsService.update as jest.Mock).mockResolvedValue(mockUpdated);
 
       const result = await controller.update(

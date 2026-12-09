@@ -1,6 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { ReviewsController } from './reviews.controller';
 import { ReviewsService } from './reviews.service';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { UnauthorizedException } from '@nestjs/common';
 import { CreateReviewDto, QueryReviewDto } from './dto';
 
@@ -30,6 +32,32 @@ describe('ReviewsController', () => {
 
   it('should be defined', () => {
     expect(controller).toBeDefined();
+  });
+
+  describe('Auth guards', () => {
+    it('should allow public access to user reviews and require JwtAuthGuard on create/order reviews', () => {
+      expect(
+        Reflect.getMetadata(GUARDS_METADATA, ReviewsController),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          ReviewsController.prototype.findByUser,
+        ),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          ReviewsController.prototype.create,
+        ),
+      ).toEqual([JwtAuthGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          ReviewsController.prototype.findByOrder,
+        ),
+      ).toEqual([JwtAuthGuard]);
+    });
   });
 
   describe('POST / (create)', () => {

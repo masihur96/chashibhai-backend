@@ -35,8 +35,6 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Role } from '@prisma/client';
 
 @ApiTags('Demands')
-@ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
 @Controller('demands')
 export class DemandsController {
   constructor(private readonly demandsService: DemandsService) {}
@@ -52,8 +50,9 @@ export class DemandsController {
   // ─── 1. POST / (Post a Demand, Role: Buyer) ────────────────────────────────
 
   @Post()
+  @ApiBearerAuth()
   @HttpCode(HttpStatus.CREATED)
-  @UseGuards(RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({ summary: 'Post a demand listing (Buyer role only)' })
   @ApiConsumes('application/json', 'multipart/form-data')
@@ -75,14 +74,12 @@ export class DemandsController {
     };
   }
 
-  // ─── 2. GET / (Browse All Active Demands, Role: Farmer) ────────────────────
+  // ─── 2. GET / (Browse All Active Demands, Public) ──────────────────────────
 
   @Get()
-  @UseGuards(RolesGuard)
-  @Roles(Role.FARMER, Role.ADMIN)
   @ApiOperation({
     summary:
-      'Browse all active demands in marketplace (Farmer role only; filter by search, price, tradeType)',
+      'Browse all active demands in marketplace (Public; filter by search, price, tradeType)',
   })
   @ApiResponse({
     status: 200,
@@ -99,7 +96,8 @@ export class DemandsController {
   // ─── 3. GET /my (Buyer's Own Demands, Role: Buyer) ──────────────────────────
 
   @Get('my')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({ summary: "Get authenticated buyer's own posted demands" })
   @ApiResponse({
@@ -135,7 +133,8 @@ export class DemandsController {
   // ─── 5. PATCH /:id (Update Demand, Role: Buyer / Owner) ────────────────────
 
   @Patch(':id')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({ summary: 'Update demand post (Owner buyer only)' })
   @ApiParam({ name: 'id', description: 'Demand UUID' })
@@ -159,7 +158,8 @@ export class DemandsController {
   // ─── 6. DELETE /:id (Delete Demand, Role: Buyer / Owner) ───────────────────
 
   @Delete(':id')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({ summary: 'Delete demand post (Owner buyer only)' })
   @ApiParam({ name: 'id', description: 'Demand UUID' })
@@ -175,8 +175,9 @@ export class DemandsController {
   // ─── 7. POST /:id/offer (Farmer Makes an Offer, Role: Farmer) ──────────────
 
   @Post(':id/offer')
+  @ApiBearerAuth()
   @HttpCode(HttpStatus.CREATED)
-  @UseGuards(RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.FARMER, Role.ADMIN)
   @ApiOperation({
     summary:
@@ -203,7 +204,8 @@ export class DemandsController {
   // ─── 8. GET /:id/offers (List Offers on a Demand, Role: Buyer / Owner) ─────
 
   @Get(':id/offers')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({
     summary: 'List all offers submitted on a demand post (Demand owner only)',
@@ -225,7 +227,8 @@ export class DemandsController {
   // ─── 9. POST /:id/offers/:offerId/accept (Accept Offer → Create Order) ─────
 
   @Post(':id/offers/:offerId/accept')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({
     summary:

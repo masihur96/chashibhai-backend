@@ -34,8 +34,6 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Role } from '@prisma/client';
 
 @ApiTags('Users')
-@ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
 @Controller('users')
 export class UsersController {
   constructor(
@@ -54,6 +52,8 @@ export class UsersController {
   // ─── 1. GET /me (Get own profile) ──────────────────────────────────────────
 
   @Get('me')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Get current logged-in user profile' })
   @ApiResponse({
     status: 200,
@@ -87,6 +87,8 @@ export class UsersController {
   }
 
   @Get('profile')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Alias for /me — Get own profile' })
   async getProfileAlias(@CurrentUser() user: any) {
     return this.getMe(user);
@@ -95,6 +97,8 @@ export class UsersController {
   // ─── 2. PATCH /me (Update own profile) ─────────────────────────────────────
 
   @Patch('me')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({
     summary: 'Update own profile (Name, Avatar URL or Avatar File, District)',
   })
@@ -165,6 +169,8 @@ export class UsersController {
   }
 
   @Patch('profile')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Alias for /me — Update own profile' })
   async updateProfileAlias(
     @CurrentUser() user: any,
@@ -177,7 +183,8 @@ export class UsersController {
   // ─── 3. GET /farmers (List all farmers, Role: Buyer) ───────────────────────
 
   @Get('farmers')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({
     summary: 'List all farmers (Buyer role only, paginated with filters)',
@@ -193,7 +200,8 @@ export class UsersController {
   // ─── 4. GET /buyers (List all buyers, Role: Farmer) ─────────────────────────
 
   @Get('buyers')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.FARMER, Role.ADMIN)
   @ApiOperation({
     summary: 'List all buyers (Farmer role only, paginated with filters)',
@@ -242,6 +250,8 @@ export class UsersController {
   // ─── Avatar Upload & Delete Endpoints ─────────────────────────────────────
 
   @Post('avatar')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Upload profile avatar' })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
@@ -286,6 +296,8 @@ export class UsersController {
   }
 
   @Delete('avatar')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Delete profile avatar' })
   async deleteAvatar(@CurrentUser() user: any) {
     const userId = this.extractUserId(user);
@@ -302,6 +314,8 @@ export class UsersController {
   // ─── Verification submission & Admin approval ─────────────────────────────
 
   @Post('verify/submit')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Submit NID for account verification' })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
@@ -338,7 +352,8 @@ export class UsersController {
   }
 
   @Patch('verify/approve/:userId')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Admin Only: Approve or reject user verification' })
   async approveVerification(

@@ -36,8 +36,6 @@ import { MemberGuard } from './member.guard';
 import { Role } from '@prisma/client';
 
 @ApiTags('Group Buy')
-@ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
 @Controller('groups')
 export class GroupsController {
   constructor(private readonly groupsService: GroupsService) {}
@@ -53,8 +51,9 @@ export class GroupsController {
   // ─── 1. POST / (Create a buying group, Role: Buyer) ──────────────────────────
 
   @Post()
+  @ApiBearerAuth()
   @HttpCode(HttpStatus.CREATED)
-  @UseGuards(RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({ summary: 'Create a new bulk buying group (Buyer only)' })
   @ApiResponse({
@@ -92,6 +91,8 @@ export class GroupsController {
   // ─── 3. GET /my (Groups I'm part of, Role: Buyer) ───────────────────────────
 
   @Get('my')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({
     summary:
       'List all buying groups where authenticated user is a member or creator',
@@ -112,7 +113,8 @@ export class GroupsController {
   // ─── 4. GET /:id (Group details + members, Role: Member) ────────────────────
 
   @Get(':id')
-  @UseGuards(MemberGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, MemberGuard)
   @ApiOperation({
     summary: 'Get details of a buying group and its members (Member only)',
   })
@@ -133,8 +135,9 @@ export class GroupsController {
   // ─── 5. POST /:id/join (Join group with quantity, Role: Buyer) ──────────────
 
   @Post(':id/join')
+  @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  @UseGuards(RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({
     summary:
@@ -161,7 +164,8 @@ export class GroupsController {
   // ─── 6. DELETE /:id/leave (Leave group, Role: Member) ───────────────────────
 
   @Delete(':id/leave')
-  @UseGuards(MemberGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, MemberGuard)
   @ApiOperation({
     summary:
       'Leave a buying group before fulfillment, freeing up contribution quantity',
@@ -183,7 +187,8 @@ export class GroupsController {
   // ─── 7. GET /:id/messages (Group chat history, Role: Member) ────────────────
 
   @Get(':id/messages')
-  @UseGuards(MemberGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, MemberGuard)
   @ApiOperation({
     summary: 'Get chat history for a buying group (Member only)',
   })
@@ -204,8 +209,9 @@ export class GroupsController {
   // ─── 8. POST /:id/messages (Send message, Role: Member) ─────────────────────
 
   @Post(':id/messages')
+  @ApiBearerAuth()
   @HttpCode(HttpStatus.CREATED)
-  @UseGuards(MemberGuard)
+  @UseGuards(JwtAuthGuard, MemberGuard)
   @ApiOperation({
     summary: 'Send a message to the buying group chat (Member only)',
   })
@@ -230,8 +236,9 @@ export class GroupsController {
   // ─── 9. POST /:id/post-demand (Convert group to demand post, Role: Creator) ─
 
   @Post(':id/post-demand')
+  @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
-  @UseGuards(MemberGuard)
+  @UseGuards(JwtAuthGuard, MemberGuard)
   @ApiOperation({
     summary:
       'Convert a buying group to a formal marketplace demand post (Creator only)',
@@ -253,7 +260,8 @@ export class GroupsController {
   // ─── 10. PATCH /:id (Update buying group, Role: Creator / Admin) ────────────
 
   @Patch(':id')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({
     summary: 'Update a buying group (Creator or Admin only)',
@@ -279,7 +287,8 @@ export class GroupsController {
   // ─── 11. DELETE /:id (Delete buying group, Role: Creator / Admin) ───────────
 
   @Delete(':id')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({
     summary: 'Delete a buying group (Creator or Admin only)',

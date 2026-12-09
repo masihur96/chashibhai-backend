@@ -1,6 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { BidsController } from './bids.controller';
 import { BidsService } from './bids.service';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
 
 describe('BidsController', () => {
   let controller: BidsController;
@@ -29,6 +32,38 @@ describe('BidsController', () => {
 
   it('should be defined', () => {
     expect(controller).toBeDefined();
+  });
+
+  describe('Auth guards (public product bids vs protected actions)', () => {
+    it('should allow unauthenticated access to product bid lists and winner', () => {
+      expect(
+        Reflect.getMetadata(GUARDS_METADATA, BidsController),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          BidsController.prototype.getBidsForProduct,
+        ),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          BidsController.prototype.getWinningBid,
+        ),
+      ).toBeUndefined();
+    });
+
+    it('should require JwtAuthGuard and RolesGuard on placing bids and viewing own bids', () => {
+      expect(
+        Reflect.getMetadata(GUARDS_METADATA, BidsController.prototype.placeBid),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          BidsController.prototype.getMyBids,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+    });
   });
 
   describe('POST /', () => {

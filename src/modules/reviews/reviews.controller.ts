@@ -23,8 +23,6 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 
 @ApiTags('Reviews')
-@ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
 @Controller('reviews')
 export class ReviewsController {
   constructor(private readonly reviewsService: ReviewsService) {}
@@ -40,6 +38,8 @@ export class ReviewsController {
   // ─── 1. POST / (Submit a review) ───────────────────────────────────────────
 
   @Post()
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Submit a review for a delivered order' })
   @ApiResponse({
@@ -125,6 +125,8 @@ export class ReviewsController {
   // ─── 3. GET /order/:orderId (Reviews for an order) ──────────────────────────
 
   @Get('order/:orderId')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Get all reviews linked to a specific order' })
   @ApiParam({ name: 'orderId', description: 'Order UUID' })
   @ApiResponse({

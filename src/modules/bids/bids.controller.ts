@@ -25,8 +25,6 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Role } from '@prisma/client';
 
 @ApiTags('Bids (Auction)')
-@ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
 @Controller('bids')
 export class BidsController {
   constructor(private readonly bidsService: BidsService) {}
@@ -42,8 +40,9 @@ export class BidsController {
   // ─── 1. POST / (Place a Bid, Role: Buyer) ──────────────────────────────────
 
   @Post()
+  @ApiBearerAuth()
   @HttpCode(HttpStatus.CREATED)
-  @UseGuards(RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({
     summary:
@@ -77,7 +76,8 @@ export class BidsController {
   // ─── 2. GET /my (Buyer's Own Bids, Role: Buyer) ─────────────────────────────
 
   @Get('my')
-  @UseGuards(RolesGuard)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({ summary: "Get authenticated buyer's own placed bids" })
   @ApiResponse({

@@ -71,6 +71,7 @@ export class DemandsService {
             id: raw.profiles.id,
             name: raw.profiles.name,
             phone: raw.profiles.phone ?? null,
+            rating: Number(raw.profiles.rating ?? 0),
             avatarUrl: raw.profiles.avatar_url ?? null,
             district: raw.profiles.district ?? null,
           }
@@ -194,7 +195,7 @@ export class DemandsService {
     let dbQuery = client
       .from('demand_posts')
       .select(
-        '*, profiles:buyer_id(id, name, phone, avatar_url, district), demand_offers(id)',
+        '*, profiles:buyer_id(id, name, phone, rating, avatar_url, district), demand_offers(id)',
         { count: 'exact' },
       );
 
@@ -307,7 +308,7 @@ export class DemandsService {
     const { data, error } = await client
       .from('demand_posts')
       .select(
-        '*, profiles:buyer_id(id, name, phone, avatar_url, district), demand_offers(*)',
+        '*, profiles:buyer_id(id, name, phone, rating, avatar_url, district), demand_offers(*)',
       )
       .eq('id', id)
       .single();

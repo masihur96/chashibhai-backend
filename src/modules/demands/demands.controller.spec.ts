@@ -1,6 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { DemandsController } from './demands.controller';
 import { DemandsService } from './demands.service';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
 import { DemandTradeType } from './dto/create-demand.dto';
 
 describe('DemandsController', () => {
@@ -35,6 +38,71 @@ describe('DemandsController', () => {
 
   it('should be defined', () => {
     expect(controller).toBeDefined();
+  });
+
+  describe('Auth guards (public browse vs protected actions)', () => {
+    it('should not require authentication or role on class, GET /, or GET /:id', () => {
+      expect(
+        Reflect.getMetadata(GUARDS_METADATA, DemandsController),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          DemandsController.prototype.findAll,
+        ),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          DemandsController.prototype.findOne,
+        ),
+      ).toBeUndefined();
+    });
+
+    it('should require JwtAuthGuard and RolesGuard on buyer/farmer actions', () => {
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          DemandsController.prototype.create,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          DemandsController.prototype.getMyDemands,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          DemandsController.prototype.update,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          DemandsController.prototype.remove,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          DemandsController.prototype.createOffer,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          DemandsController.prototype.getOffers,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          DemandsController.prototype.acceptOffer,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+    });
   });
 
   describe('POST /', () => {

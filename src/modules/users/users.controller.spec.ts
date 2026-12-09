@@ -1,7 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 import { SupabaseService } from '../supabase/supabase.service';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
 import { Role } from '@prisma/client';
 
 describe('UsersController', () => {
@@ -41,6 +44,35 @@ describe('UsersController', () => {
 
   it('should be defined', () => {
     expect(controller).toBeDefined();
+  });
+
+  describe('Auth guards', () => {
+    it('should allow public access to getPublicProfile and protect private user actions', () => {
+      expect(
+        Reflect.getMetadata(GUARDS_METADATA, UsersController),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          UsersController.prototype.getPublicProfile,
+        ),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(GUARDS_METADATA, UsersController.prototype.getMe),
+      ).toEqual([JwtAuthGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          UsersController.prototype.getFarmers,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          UsersController.prototype.getBuyers,
+        ),
+      ).toEqual([JwtAuthGuard, RolesGuard]);
+    });
   });
 
   describe('GET /me', () => {
