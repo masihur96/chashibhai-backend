@@ -28,6 +28,10 @@ describe('AdminService', () => {
     walletServiceMock = {
       releaseEscrow: jest.fn(),
       refundEscrow: jest.fn(),
+      adminListWallets: jest.fn(),
+      adminListWalletRequests: jest.fn(),
+      getWalletRequestById: jest.fn(),
+      verifyWalletRequest: jest.fn(),
     };
 
     notificationsServiceMock = {
@@ -469,6 +473,56 @@ describe('AdminService', () => {
       );
       expect(csv).toContain(
         'trx-1,u-1,"Abdul, Farmer",01700000000,farmer,ord-1,release,5000,"Escrow release, verified"',
+      );
+    });
+  });
+
+  // ─── 11. Wallet & Deposit/Withdraw Verification Delegation ─────────────────
+
+  describe('wallet request administration', () => {
+    it('should delegate getWallets to WalletService', async () => {
+      const mockWallets = {
+        data: [],
+        meta: { page: 1, limit: 20, total: 0, totalPages: 0 },
+      };
+      walletServiceMock.adminListWallets.mockResolvedValue(mockWallets);
+
+      const result = await service.getWallets({ status: 'active' });
+
+      expect(result).toEqual(mockWallets);
+      expect(walletServiceMock.adminListWallets).toHaveBeenCalledWith({
+        status: 'active',
+      });
+    });
+
+    it('should delegate getWalletRequests to WalletService', async () => {
+      const mockRequests = {
+        data: [],
+        meta: { page: 1, limit: 20, total: 0, totalPages: 0 },
+      };
+      walletServiceMock.adminListWalletRequests.mockResolvedValue(mockRequests);
+
+      const result = await service.getWalletRequests({ status: 'pending' });
+
+      expect(result).toEqual(mockRequests);
+      expect(walletServiceMock.adminListWalletRequests).toHaveBeenCalledWith({
+        status: 'pending',
+      });
+    });
+
+    it('should delegate verifyWalletRequest to WalletService', async () => {
+      const mockVerified = { success: true, newBalance: 10000 };
+      walletServiceMock.verifyWalletRequest.mockResolvedValue(mockVerified);
+
+      const result = await service.verifyWalletRequest('req-1', 'admin-1', {
+        status: 'approved',
+      });
+
+      expect(result).toEqual(mockVerified);
+      expect(walletServiceMock.verifyWalletRequest).toHaveBeenCalledWith(
+        'req-1',
+        'admin-1',
+        { status: 'approved' },
       );
     });
   });

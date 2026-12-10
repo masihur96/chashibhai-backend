@@ -32,6 +32,7 @@ export class WithdrawDto {
   })
   @IsOptional()
   @IsString()
+  @MaxLength(50)
   paymentMethod?: string;
 
   @ApiPropertyOptional({
@@ -40,7 +41,17 @@ export class WithdrawDto {
   })
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   accountNumber?: string;
+
+  @ApiPropertyOptional({
+    description: 'Optional client reference / transaction ID',
+    example: 'WD-REF-1001',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  transactionId?: string;
 
   @ApiPropertyOptional({
     description: 'Optional note or remark',

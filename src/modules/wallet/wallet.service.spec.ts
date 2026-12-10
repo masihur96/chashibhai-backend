@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { WalletService } from './wallet.service';
 import { SupabaseService } from '../supabase/supabase.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import {
   NotFoundException,
   BadRequestException,
@@ -13,6 +14,7 @@ describe('WalletService', () => {
   let supabaseMock: any;
   let clientMock: any;
   let prismaMock: any;
+  let notificationsMock: any;
 
   beforeEach(async () => {
     clientMock = {
@@ -26,6 +28,10 @@ describe('WalletService', () => {
 
     prismaMock = {};
 
+    notificationsMock = {
+      sendNotification: jest.fn().mockResolvedValue({}),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         WalletService,
@@ -37,6 +43,10 @@ describe('WalletService', () => {
           provide: PrismaService,
           useValue: prismaMock,
         },
+        {
+          provide: NotificationsService,
+          useValue: notificationsMock,
+        },
       ],
     }).compile();
 
@@ -47,31 +57,87 @@ describe('WalletService', () => {
     expect(service).toBeDefined();
   });
 
-  // ─── 1. getBalance ──────────────────────────────────────────────────────────
+  // ─── 1. getBalance & getWallet ──────────────────────────────────────────────
 
   describe('getBalance', () => {
-    it('should return user balance successfully', async () => {
+    it('should return user wallet balance and pending summary', async () => {
       const mockProfile = {
         id: 'user-1',
         name: 'Rafiq Ahmed',
         wallet_balance: 15400.5,
       };
-
-      const chain: any = {
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        single: jest.fn().mockResolvedValue({ data: mockProfile, error: null }),
+      const mockWallet = {
+        id: 'wallet-1',
+        user_id: 'user-1',
+        balance: 15400.5,
+        total_deposited: 20000,
+        total_withdrawn: 4599.5,
+        status: 'active',
+        created_at: '2026-12-01T10:00:00Z',
+        updated_at: '2026-12-01T10:00:00Z',
       };
-      clientMock.from.mockReturnValue(chain);
+
+      clientMock.from.mockImplementation((table: string) => {
+        if (table === 'profiles') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest
+              .fn()
+              .mockResolvedValue({ data: mockProfile, error: null }),
+          };
+        }
+        if (table === 'wallets') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            maybeSingle: jest
+              .fn()
+              .mockResolvedValue({ data: mockWallet, error: null }),
+          };
+        }
+        if (table === 'wallet_requests') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockImplementation((col: string) => {
+              if (col === 'status') {
+                return Promise.resolve({
+                  data: [
+                    { type: 'deposit', amount: 1000 },
+                    { type: 'withdrawal', amount: 400.5 },
+                  ],
+                  error: null,
+                });
+              }
+              return {
+                eq: jest.fn().mockResolvedValue({
+                  data: [
+                    { type: 'deposit', amount: 1000 },
+                    { type: 'withdrawal', amount: 400.5 },
+                  ],
+                  error: null,
+                }),
+              };
+            }),
+          };
+        }
+        return {};
+      });
 
       const result = await service.getBalance('user-1');
 
       expect(result).toEqual({
+        walletId: 'wallet-1',
         userId: 'user-1',
         name: 'Rafiq Ahmed',
         balance: 15400.5,
+        availableBalance: 15000,
+        pendingDeposits: 1000,
+        pendingWithdrawals: 400.5,
+        totalDeposited: 20000,
+        totalWithdrawn: 4599.5,
+        status: 'active',
       });
-      expect(clientMock.from).toHaveBeenCalledWith('profiles');
     });
 
     it('should throw NotFoundException if profile does not exist', async () => {
@@ -90,122 +156,243 @@ describe('WalletService', () => {
     });
   });
 
-  // ─── 2. deposit ─────────────────────────────────────────────────────────────
+  // ─── 2. deposit (Request Deposit) ───────────────────────────────────────────
 
   describe('deposit', () => {
-    it('should deposit funds using Supabase RPC', async () => {
-      clientMock.rpc.mockResolvedValue({
-        data: {
-          newBalance: 15000.0,
-          transactionId: 'trx-123',
-        },
-        error: null,
-      });
-
-      const result = await service.deposit('user-1', {
+    it('should create a pending deposit request with transactionId without modifying balance', async () => {
+      const mockProfile = {
+        id: 'user-1',
+        name: 'Rafiq Ahmed',
+        wallet_balance: 10000,
+      };
+      const mockWallet = {
+        id: 'wallet-1',
+        user_id: 'user-1',
+        balance: 10000,
+        status: 'active',
+      };
+      const mockRequest = {
+        id: 'req-dep-1',
+        wallet_id: 'wallet-1',
+        user_id: 'user-1',
+        type: 'deposit',
         amount: 5000,
-        paymentMethod: 'bkash',
-        referenceId: 'REF123',
+        transaction_id: 'TRX987654321',
+        payment_method: 'bkash',
+        account_number: '01712345678',
+        status: 'pending',
         note: 'Deposit test',
-      });
-
-      expect(result.success).toBe(true);
-      expect(result.amount).toBe(5000);
-      expect(result.newBalance).toBe(15000.0);
-      expect(result.transactionId).toBe('trx-123');
-      expect(clientMock.rpc).toHaveBeenCalledWith('update_wallet_balance', {
-        p_user_id: 'user-1',
-        p_amount: 5000,
-        p_type: 'deposit',
-        p_order_id: null,
-        p_note: 'Deposit test',
-      });
-    });
-
-    it('should fall back to direct update if RPC fails', async () => {
-      clientMock.rpc.mockRejectedValue(new Error('RPC function missing'));
-
-      const profileChain: any = {
-        select: jest.fn(),
-        update: jest.fn(),
-        eq: jest.fn(),
-        single: jest.fn().mockResolvedValue({
-          data: { wallet_balance: 10000.0 },
-          error: null,
-        }),
+        created_at: '2026-12-10T10:00:00Z',
       };
-      profileChain.select.mockReturnValue(profileChain);
-      profileChain.update.mockReturnValue(profileChain);
-      profileChain.eq.mockReturnValue(profileChain);
 
-      const insertChain: any = {
-        insert: jest.fn(),
-        select: jest.fn(),
-        single: jest.fn().mockResolvedValue({
-          data: { id: 'trx-fallback', amount: 2000 },
-          error: null,
-        }),
+      const walletReqInsertChain: any = {
+        insert: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: mockRequest, error: null }),
       };
-      insertChain.insert.mockReturnValue(insertChain);
-      insertChain.select.mockReturnValue(insertChain);
+
+      const walletReqDupChain: any = {
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        in: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockResolvedValue({ data: [], error: null }),
+        insert: walletReqInsertChain.insert,
+      };
 
       clientMock.from.mockImplementation((table: string) => {
         if (table === 'profiles') {
-          return profileChain;
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest
+              .fn()
+              .mockResolvedValue({ data: mockProfile, error: null }),
+          };
         }
-        if (table === 'transactions') {
-          return insertChain;
+        if (table === 'wallets') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            maybeSingle: jest
+              .fn()
+              .mockResolvedValue({ data: mockWallet, error: null }),
+          };
+        }
+        if (table === 'wallet_requests') {
+          return {
+            select: walletReqDupChain.select,
+            eq: walletReqDupChain.eq,
+            in: walletReqDupChain.in,
+            limit: walletReqDupChain.limit,
+            insert: jest.fn().mockReturnValue(walletReqInsertChain),
+          };
         }
         return {};
       });
 
       const result = await service.deposit('user-1', {
-        amount: 2000,
+        amount: 5000,
+        transactionId: 'TRX987654321',
+        paymentMethod: 'bkash',
+        accountNumber: '01712345678',
+        note: 'Deposit test',
       });
 
       expect(result.success).toBe(true);
-      expect(result.amount).toBe(2000);
-      expect(result.newBalance).toBe(12000.0);
-      expect(result.transactionId).toBe('trx-fallback');
+      expect(result.requestId).toBe('req-dep-1');
+      expect(result.status).toBe('pending');
+      expect(result.transactionId).toBe('TRX987654321');
+      expect(result.currentBalance).toBe(10000);
+      expect(clientMock.rpc).not.toHaveBeenCalled();
+      expect(notificationsMock.sendNotification).toHaveBeenCalledTimes(1);
     });
-  });
 
-  // ─── 3. withdraw ────────────────────────────────────────────────────────────
-
-  describe('withdraw', () => {
-    it('should throw BadRequestException if balance is insufficient', async () => {
-      const profileChain: any = {
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        single: jest.fn().mockResolvedValue({
-          data: { wallet_balance: 500.0 },
-          error: null,
-        }),
-      };
-      clientMock.from.mockReturnValue(profileChain);
-
+    it('should throw BadRequestException if transactionId is missing', async () => {
       await expect(
-        service.withdraw('user-1', { amount: 1000 }),
+        service.deposit('user-1', { amount: 5000 } as any),
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('should withdraw funds successfully when balance is sufficient', async () => {
-      const profileChain: any = {
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        single: jest.fn().mockResolvedValue({
-          data: { wallet_balance: 5000.0 },
-          error: null,
-        }),
-      };
-      clientMock.from.mockReturnValue(profileChain);
+    it('should throw BadRequestException if deposit transactionId already exists', async () => {
+      clientMock.from.mockImplementation((table: string) => {
+        if (table === 'profiles') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest.fn().mockResolvedValue({
+              data: { id: 'user-1', name: 'Rafiq', wallet_balance: 500 },
+              error: null,
+            }),
+          };
+        }
+        if (table === 'wallets') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            maybeSingle: jest.fn().mockResolvedValue({
+              data: { id: 'wallet-1', balance: 500, status: 'active' },
+              error: null,
+            }),
+          };
+        }
+        if (table === 'wallet_requests') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            in: jest.fn().mockReturnThis(),
+            limit: jest.fn().mockResolvedValue({
+              data: [{ id: 'existing-1', status: 'pending' }],
+              error: null,
+            }),
+          };
+        }
+        return {};
+      });
 
-      clientMock.rpc.mockResolvedValue({
-        data: {
-          newBalance: 4000.0,
-          transactionId: 'trx-withdraw-1',
-        },
-        error: null,
+      await expect(
+        service.deposit('user-1', {
+          amount: 1000,
+          transactionId: 'DUP-TRX',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  // ─── 3. withdraw (Request Withdrawal) ───────────────────────────────────────
+
+  describe('withdraw', () => {
+    it('should throw BadRequestException if available balance is insufficient', async () => {
+      clientMock.from.mockImplementation((table: string) => {
+        if (table === 'profiles') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest.fn().mockResolvedValue({
+              data: { id: 'user-1', name: 'Rafiq', wallet_balance: 1000.0 },
+              error: null,
+            }),
+          };
+        }
+        if (table === 'wallets') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            maybeSingle: jest.fn().mockResolvedValue({
+              data: { id: 'wallet-1', balance: 1000.0, status: 'active' },
+              error: null,
+            }),
+          };
+        }
+        if (table === 'wallet_requests') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnValue({
+              eq: jest.fn().mockResolvedValue({
+                data: [{ type: 'withdrawal', amount: 500 }],
+                error: null,
+              }),
+            }),
+          };
+        }
+        return {};
+      });
+
+      // Balance is 1000, pending withdrawal is 500 -> available is 500 < 800
+      await expect(service.withdraw('user-1', { amount: 800 })).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('should create a pending withdrawal request when available balance is sufficient', async () => {
+      const mockRequest = {
+        id: 'req-wd-1',
+        wallet_id: 'wallet-1',
+        user_id: 'user-1',
+        type: 'withdrawal',
+        amount: 1000,
+        transaction_id: null,
+        payment_method: 'bkash',
+        account_number: '01700000000',
+        status: 'pending',
+        created_at: '2026-12-10T10:00:00Z',
+      };
+
+      const insertChain: any = {
+        select: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: mockRequest, error: null }),
+      };
+
+      clientMock.from.mockImplementation((table: string) => {
+        if (table === 'profiles') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest.fn().mockResolvedValue({
+              data: { id: 'user-1', name: 'Rafiq', wallet_balance: 5000.0 },
+              error: null,
+            }),
+          };
+        }
+        if (table === 'wallets') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            maybeSingle: jest.fn().mockResolvedValue({
+              data: { id: 'wallet-1', balance: 5000.0, status: 'active' },
+              error: null,
+            }),
+          };
+        }
+        if (table === 'wallet_requests') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnValue({
+              eq: jest.fn().mockResolvedValue({ data: [], error: null }),
+            }),
+            insert: jest.fn().mockReturnValue(insertChain),
+          };
+        }
+        return {};
       });
 
       const result = await service.withdraw('user-1', {
@@ -215,13 +402,251 @@ describe('WalletService', () => {
       });
 
       expect(result.success).toBe(true);
-      expect(result.amount).toBe(1000);
-      expect(result.newBalance).toBe(4000.0);
-      expect(result.transactionId).toBe('trx-withdraw-1');
+      expect(result.requestId).toBe('req-wd-1');
+      expect(result.status).toBe('pending');
+      expect(result.currentBalance).toBe(5000);
+      expect(result.availableBalance).toBe(4000);
+      expect(clientMock.rpc).not.toHaveBeenCalled();
     });
   });
 
-  // ─── 4. lockEscrow ──────────────────────────────────────────────────────────
+  // ─── 4. verifyWalletRequest (Admin Verification) ────────────────────────────
+
+  describe('verifyWalletRequest', () => {
+    it('should approve deposit request and add amount via RPC', async () => {
+      const pendingReq = {
+        id: 'req-dep-1',
+        wallet_id: 'wallet-1',
+        user_id: 'user-1',
+        type: 'deposit',
+        amount: 2500,
+        transaction_id: 'TRX-111',
+        payment_method: 'bkash',
+        status: 'pending',
+        note: 'Deposit via bkash',
+        created_at: '2026-12-10T10:00:00Z',
+        updated_at: '2026-12-10T10:00:00Z',
+      };
+
+      const approvedReq = {
+        ...pendingReq,
+        status: 'approved',
+        verified_by: 'admin-1',
+      };
+
+      const linkedReq = {
+        ...approvedReq,
+        ledger_transaction_id: 'trx-ledger-1',
+      };
+
+      let updateCallCount = 0;
+      clientMock.from.mockImplementation((table: string) => {
+        if (table === 'wallet_requests') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest
+              .fn()
+              .mockResolvedValue({ data: pendingReq, error: null }),
+            update: jest.fn().mockImplementation(() => {
+              updateCallCount += 1;
+              const returned = updateCallCount === 1 ? approvedReq : linkedReq;
+              return {
+                eq: jest.fn().mockImplementation(() => ({
+                  eq: jest.fn().mockReturnThis(),
+                  select: jest.fn().mockReturnThis(),
+                  single: jest
+                    .fn()
+                    .mockResolvedValue({ data: returned, error: null }),
+                })),
+              };
+            }),
+          };
+        }
+        return {};
+      });
+
+      clientMock.rpc.mockResolvedValue({
+        data: {
+          previousBalance: 1000,
+          newBalance: 3500,
+          transactionId: 'trx-ledger-1',
+        },
+        error: null,
+      });
+
+      const result = await service.verifyWalletRequest('req-dep-1', 'admin-1', {
+        status: 'approved',
+        adminNote: 'Verified on bKash portal',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.previousBalance).toBe(1000);
+      expect(result.newBalance).toBe(3500);
+      expect(result.ledgerTransactionId).toBe('trx-ledger-1');
+      expect(clientMock.rpc).toHaveBeenCalledWith('update_wallet_balance', {
+        p_user_id: 'user-1',
+        p_amount: 2500,
+        p_type: 'deposit',
+        p_order_id: null,
+        p_note: 'Deposit via bkash',
+        p_transaction_id: 'TRX-111',
+      });
+      expect(notificationsMock.sendNotification).toHaveBeenCalledTimes(1);
+    });
+
+    it('should approve withdrawal request and deduct amount', async () => {
+      const pendingReq = {
+        id: 'req-wd-1',
+        wallet_id: 'wallet-1',
+        user_id: 'user-1',
+        type: 'withdrawal',
+        amount: 1500,
+        transaction_id: null,
+        payment_method: 'nagad',
+        account_number: '01812345678',
+        status: 'pending',
+        note: 'Withdraw to nagad',
+        created_at: '2026-12-10T10:00:00Z',
+        updated_at: '2026-12-10T10:00:00Z',
+      };
+
+      const approvedReq = {
+        ...pendingReq,
+        status: 'approved',
+        transaction_id: 'NAGAD-PAY-99',
+        verified_by: 'admin-1',
+      };
+
+      clientMock.from.mockImplementation((table: string) => {
+        if (table === 'wallet_requests') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest
+              .fn()
+              .mockResolvedValue({ data: pendingReq, error: null }),
+            update: jest.fn().mockReturnValue({
+              eq: jest.fn().mockReturnValue({
+                eq: jest.fn().mockReturnThis(),
+                select: jest.fn().mockReturnThis(),
+                single: jest
+                  .fn()
+                  .mockResolvedValue({ data: approvedReq, error: null }),
+              }),
+            }),
+          };
+        }
+        if (table === 'profiles') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest.fn().mockResolvedValue({
+              data: { wallet_balance: 5000 },
+              error: null,
+            }),
+          };
+        }
+        return {};
+      });
+
+      clientMock.rpc.mockResolvedValue({
+        data: {
+          previousBalance: 5000,
+          newBalance: 3500,
+          transactionId: 'trx-wd-ledger-1',
+        },
+        error: null,
+      });
+
+      const result = await service.verifyWalletRequest('req-wd-1', 'admin-1', {
+        status: 'approved',
+        transactionId: 'NAGAD-PAY-99',
+        adminNote: 'Disbursed via Nagad',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.previousBalance).toBe(5000);
+      expect(result.newBalance).toBe(3500);
+      expect(clientMock.rpc).toHaveBeenCalledWith('update_wallet_balance', {
+        p_user_id: 'user-1',
+        p_amount: -1500,
+        p_type: 'withdrawal',
+        p_order_id: null,
+        p_note: 'Withdraw to nagad',
+        p_transaction_id: 'NAGAD-PAY-99',
+      });
+    });
+
+    it('should reject a pending request without changing wallet balance', async () => {
+      const pendingReq = {
+        id: 'req-dep-2',
+        user_id: 'user-1',
+        type: 'deposit',
+        amount: 2000,
+        transaction_id: 'FAKE-TRX',
+        status: 'pending',
+        created_at: '2026-12-10T10:00:00Z',
+        updated_at: '2026-12-10T10:00:00Z',
+      };
+
+      const rejectedReq = {
+        ...pendingReq,
+        status: 'rejected',
+        admin_note: 'Transaction ID not found',
+        verified_by: 'admin-1',
+      };
+
+      clientMock.from.mockImplementation((table: string) => {
+        if (table === 'wallet_requests') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest
+              .fn()
+              .mockResolvedValue({ data: pendingReq, error: null }),
+            update: jest.fn().mockReturnValue({
+              eq: jest.fn().mockReturnValue({
+                eq: jest.fn().mockReturnThis(),
+                select: jest.fn().mockReturnThis(),
+                single: jest
+                  .fn()
+                  .mockResolvedValue({ data: rejectedReq, error: null }),
+              }),
+            }),
+          };
+        }
+        return {};
+      });
+
+      const result = await service.verifyWalletRequest('req-dep-2', 'admin-1', {
+        status: 'rejected',
+        adminNote: 'Transaction ID not found',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.request.status).toBe('rejected');
+      expect(clientMock.rpc).not.toHaveBeenCalled();
+      expect(notificationsMock.sendNotification).toHaveBeenCalledTimes(1);
+    });
+
+    it('should throw BadRequestException if request is already processed', async () => {
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({
+          data: { id: 'req-1', status: 'approved' },
+          error: null,
+        }),
+      });
+
+      await expect(
+        service.verifyWalletRequest('req-1', 'admin-1', { status: 'approved' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  // ─── 5. lockEscrow ──────────────────────────────────────────────────────────
 
   describe('lockEscrow', () => {
     it('should lock escrow for an order and deduct balance', async () => {
@@ -251,7 +676,6 @@ describe('WalletService', () => {
         return {};
       });
 
-      // Signature 1: lockEscrow(orderId, buyerId, amount)
       const result = await service.lockEscrow('ord-123', 'buyer-1', 5000);
 
       expect(result.success).toBe(true);
@@ -292,7 +716,7 @@ describe('WalletService', () => {
     });
   });
 
-  // ─── 5. releaseEscrow ───────────────────────────────────────────────────────
+  // ─── 6. releaseEscrow ───────────────────────────────────────────────────────
 
   describe('releaseEscrow', () => {
     it('should credit farmer net payout after deducting commission', async () => {
@@ -302,7 +726,7 @@ describe('WalletService', () => {
         buyer_id: 'buyer-1',
         final_price: 100,
         quantity: 50,
-        commission: 250, // total = 5000, commission = 250, net = 4750
+        commission: 250,
       };
 
       const mockLock = {
@@ -334,7 +758,10 @@ describe('WalletService', () => {
         return {};
       });
 
-      clientMock.rpc.mockResolvedValue({ data: {}, error: null });
+      clientMock.rpc.mockResolvedValue({
+        data: { newBalance: 4750 },
+        error: null,
+      });
 
       const result = await service.releaseEscrow('ord-100');
 
@@ -377,7 +804,7 @@ describe('WalletService', () => {
     });
   });
 
-  // ─── 6. refundEscrow ────────────────────────────────────────────────────────
+  // ─── 7. refundEscrow ────────────────────────────────────────────────────────
 
   describe('refundEscrow', () => {
     it('should refund full escrow amount back to buyer', async () => {
@@ -418,7 +845,10 @@ describe('WalletService', () => {
         return {};
       });
 
-      clientMock.rpc.mockResolvedValue({ data: {}, error: null });
+      clientMock.rpc.mockResolvedValue({
+        data: { newBalance: 2000 },
+        error: null,
+      });
 
       const result = await service.refundEscrow('ord-200');
 
@@ -430,7 +860,7 @@ describe('WalletService', () => {
     });
   });
 
-  // ─── 7. getTransactions ─────────────────────────────────────────────────────
+  // ─── 8. getTransactions & getMyWalletRequests ───────────────────────────────
 
   describe('getTransactions', () => {
     it('should return paginated transaction history for user', async () => {
@@ -441,6 +871,8 @@ describe('WalletService', () => {
           order_id: 'ord-1',
           type: 'deposit',
           amount: 5000,
+          transaction_id: 'TRX-1',
+          status: 'completed',
           note: 'Top up',
           created_at: '2026-11-20T10:00:00Z',
         },
@@ -466,11 +898,54 @@ describe('WalletService', () => {
       expect(result.data).toHaveLength(1);
       expect(result.data[0].id).toBe('trx-1');
       expect(result.data[0].amount).toBe(5000);
+      expect(result.data[0].transactionId).toBe('TRX-1');
       expect(result.meta.total).toBe(1);
     });
   });
 
-  // ─── 8. getEscrowLocks ──────────────────────────────────────────────────────
+  describe('getMyWalletRequests', () => {
+    it('should return paginated wallet requests for user', async () => {
+      const mockRows = [
+        {
+          id: 'req-1',
+          wallet_id: 'wallet-1',
+          user_id: 'user-1',
+          type: 'deposit',
+          amount: 3000,
+          transaction_id: 'BKASH-888',
+          payment_method: 'bkash',
+          status: 'pending',
+          created_at: '2026-12-10T10:00:00Z',
+          updated_at: '2026-12-10T10:00:00Z',
+        },
+      ];
+
+      const chain: any = {
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        order: jest.fn().mockReturnThis(),
+        range: jest.fn().mockResolvedValue({
+          data: mockRows,
+          count: 1,
+          error: null,
+        }),
+      };
+      clientMock.from.mockReturnValue(chain);
+
+      const result = await service.getMyWalletRequests('user-1', {
+        status: 'pending',
+        page: 1,
+        limit: 10,
+      });
+
+      expect(result.data).toHaveLength(1);
+      expect(result.data[0].transactionId).toBe('BKASH-888');
+      expect(result.data[0].status).toBe('pending');
+      expect(result.meta.total).toBe(1);
+    });
+  });
+
+  // ─── 9. getEscrowLocks & getEscrowByOrderId ─────────────────────────────────
 
   describe('getEscrowLocks', () => {
     it('should return active escrow locks for buyer', async () => {
@@ -502,8 +977,6 @@ describe('WalletService', () => {
       expect(result[0].amount).toBe(5000);
     });
   });
-
-  // ─── 9. getEscrowByOrderId ──────────────────────────────────────────────────
 
   describe('getEscrowByOrderId', () => {
     it('should throw ForbiddenException if user is not buyer, farmer, or admin', async () => {

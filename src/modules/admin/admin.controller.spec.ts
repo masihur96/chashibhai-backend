@@ -20,6 +20,10 @@ describe('AdminController', () => {
       updateOrderStatus: jest.fn(),
       getActiveEscrowLocks: jest.fn(),
       forceReleaseEscrow: jest.fn(),
+      getWallets: jest.fn(),
+      getWalletRequests: jest.fn(),
+      getWalletRequestById: jest.fn(),
+      verifyWalletRequest: jest.fn(),
       getRevenueAnalytics: jest.fn(),
       getTopFarmers: jest.fn(),
       getTopBuyers: jest.fn(),
@@ -215,6 +219,84 @@ describe('AdminController', () => {
 
       expect(result).toEqual({ success: true, data: mockRelease });
       expect(adminService.forceReleaseEscrow).toHaveBeenCalledWith('ord-1');
+    });
+  });
+
+  describe('GET /wallets', () => {
+    it('should return paginated list of user wallets', async () => {
+      const mockWallets = {
+        data: [{ id: 'w-1', userId: 'u-1', balance: 5000, status: 'active' }],
+        meta: { page: 1, limit: 20, total: 1, totalPages: 1 },
+      };
+      (adminService.getWallets as jest.Mock).mockResolvedValue(mockWallets);
+
+      const result = await controller.getWallets({ status: 'active' });
+
+      expect(result).toEqual({
+        success: true,
+        data: mockWallets.data,
+        meta: mockWallets.meta,
+      });
+      expect(adminService.getWallets).toHaveBeenCalledWith({
+        status: 'active',
+      });
+    });
+  });
+
+  describe('GET /wallet/requests', () => {
+    it('should return paginated deposit/withdrawal requests', async () => {
+      const mockRequests = {
+        data: [
+          {
+            id: 'req-1',
+            type: 'deposit',
+            amount: 2000,
+            transactionId: 'TRX-1',
+            status: 'pending',
+          },
+        ],
+        meta: { page: 1, limit: 20, total: 1, totalPages: 1 },
+      };
+      (adminService.getWalletRequests as jest.Mock).mockResolvedValue(
+        mockRequests,
+      );
+
+      const result = await controller.getWalletRequests({ status: 'pending' });
+
+      expect(result).toEqual({
+        success: true,
+        data: mockRequests.data,
+        meta: mockRequests.meta,
+      });
+      expect(adminService.getWalletRequests).toHaveBeenCalledWith({
+        status: 'pending',
+      });
+    });
+  });
+
+  describe('PATCH /wallet/requests/:id/verify', () => {
+    it('should verify a wallet deposit or withdrawal request', async () => {
+      const mockVerified = {
+        success: true,
+        newBalance: 7000,
+        message: 'Deposit of ৳2000 verified and added to wallet.',
+      };
+      (adminService.verifyWalletRequest as jest.Mock).mockResolvedValue(
+        mockVerified,
+      );
+
+      const result = await controller.verifyWalletRequest(
+        'req-1',
+        { status: 'approved', adminNote: 'Matched TrxID' },
+        { sub: 'admin-1' },
+      );
+
+      expect(result).toEqual({ success: true, data: mockVerified });
+      expect(adminService.verifyWalletRequest).toHaveBeenCalledWith(
+        'req-1',
+        'admin-1',
+        { status: 'approved', adminNote: 'Matched TrxID' },
+      );
     });
   });
 

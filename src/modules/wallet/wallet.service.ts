@@ -5,12 +5,20 @@ import {
   ForbiddenException,
   InternalServerErrorException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SupabaseService } from '../supabase/supabase.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { DepositDto } from './dto/deposit.dto';
 import { WithdrawDto } from './dto/withdraw.dto';
 import { QueryTransactionDto } from './dto/query-transaction.dto';
+import { QueryWalletRequestDto } from './dto/query-wallet-request.dto';
+import {
+  AdminWalletFilterDto,
+  AdminWalletRequestFilterDto,
+  VerifyWalletRequestDto,
+} from '../admin/dto/admin-wallet.dto';
 
 export interface FormattedTransaction {
   id: string;
@@ -18,6 +26,8 @@ export interface FormattedTransaction {
   orderId: string | null;
   type: string;
   amount: number;
+  transactionId: string | null;
+  status: string;
   note: string | null;
   createdAt: string;
 }
@@ -31,6 +41,53 @@ export interface FormattedEscrowLock {
   createdAt: string;
 }
 
+export interface FormattedWalletRequest {
+  id: string;
+  walletId: string | null;
+  userId: string;
+  type: 'deposit' | 'withdrawal';
+  amount: number;
+  transactionId: string | null;
+  paymentMethod: string | null;
+  accountNumber: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  note: string | null;
+  adminNote: string | null;
+  verifiedBy: string | null;
+  verifiedAt: string | null;
+  ledgerTransactionId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  user?: {
+    id: string;
+    name: string;
+    phone?: string | null;
+    role?: string;
+    walletBalance?: number;
+  };
+}
+
+export interface FormattedWallet {
+  id: string | null;
+  userId: string;
+  name: string;
+  balance: number;
+  availableBalance: number;
+  pendingDeposits: number;
+  pendingWithdrawals: number;
+  totalDeposited: number;
+  totalWithdrawn: number;
+  status: string;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  user?: {
+    id: string;
+    name: string;
+    phone?: string | null;
+    role?: string;
+  };
+}
+
 @Injectable()
 export class WalletService {
   private readonly logger = new Logger(WalletService.name);
@@ -38,11 +95,11 @@ export class WalletService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly supabaseService: SupabaseService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
-  /**
-   * Helper to format raw database transaction row
-   */
+  // ─── Formatting Helpers ─────────────────────────────────────────────────────
+
   private formatTransaction(raw: any): FormattedTransaction {
     return {
       id: raw.id,
@@ -50,14 +107,13 @@ export class WalletService {
       orderId: raw.order_id ?? null,
       type: raw.type,
       amount: Number(raw.amount),
+      transactionId: raw.transaction_id ?? null,
+      status: raw.status ?? 'completed',
       note: raw.note ?? null,
       createdAt: raw.created_at,
     };
   }
 
-  /**
-   * Helper to format raw database escrow lock row
-   */
   private formatEscrow(raw: any): FormattedEscrowLock {
     return {
       id: raw.id,
@@ -69,116 +125,229 @@ export class WalletService {
     };
   }
 
-  // ─── 1. Get Wallet Balance ───────────────────────────────────────────────────
+  private formatWalletRequest(raw: any): FormattedWalletRequest {
+    return {
+      id: raw.id,
+      walletId: raw.wallet_id ?? null,
+      userId: raw.user_id,
+      type: raw.type,
+      amount: Number(raw.amount),
+      transactionId: raw.transaction_id ?? null,
+      paymentMethod: raw.payment_method ?? null,
+      accountNumber: raw.account_number ?? null,
+      status: raw.status ?? 'pending',
+      note: raw.note ?? null,
+      adminNote: raw.admin_note ?? null,
+      verifiedBy: raw.verified_by ?? null,
+      verifiedAt: raw.verified_at ?? null,
+      ledgerTransactionId: raw.ledger_transaction_id ?? null,
+      createdAt: raw.created_at,
+      updatedAt: raw.updated_at ?? raw.created_at,
+      user: raw.user
+        ? {
+            id: raw.user.id,
+            name: raw.user.name,
+            phone: raw.user.phone ?? null,
+            role: raw.user.role,
+            walletBalance:
+              raw.user.wallet_balance !== undefined
+                ? Number(raw.user.wallet_balance)
+                : undefined,
+          }
+        : undefined,
+    };
+  }
 
-  async getBalance(userId: string) {
+  // ─── Internal Helpers ───────────────────────────────────────────────────────
+
+  private async sendNotificationSafely(
+    userId: string,
+    title: string,
+    message: string,
+    type = 'payment',
+    metadata?: Record<string, any>,
+  ): Promise<void> {
+    if (!this.notificationsService) return;
+    try {
+      await this.notificationsService.sendNotification(
+        userId,
+        title,
+        message,
+        type,
+        metadata,
+      );
+    } catch (err: any) {
+      this.logger.warn(
+        `Failed to send wallet notification to ${userId}: ${err.message}`,
+      );
+    }
+  }
+
+  /**
+   * Ensure a user profile exists and retrieve/initialize their wallet row.
+   */
+  private async ensureWallet(userId: string): Promise<{
+    profile: { id: string; name: string; wallet_balance: number };
+    wallet: any | null;
+  }> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: profile, error } = await client
+    const { data: profile, error: profErr } = await client
       .from('profiles')
       .select('id, name, wallet_balance')
       .eq('id', userId)
       .single();
 
-    if (error || !profile) {
+    if (profErr || !profile) {
       throw new NotFoundException(`User profile for "${userId}" not found`);
     }
 
-    const balance = Number(profile.wallet_balance ?? 0.0);
-    return {
-      userId: profile.id,
-      name: profile.name,
-      balance,
-    };
+    const currentBalance = Number(profile.wallet_balance ?? 0.0);
+
+    try {
+      const { data: existingWallet, error: walletErr } = await client
+        .from('wallets')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (walletErr) {
+        return { profile, wallet: null };
+      }
+
+      if (existingWallet) {
+        return { profile, wallet: existingWallet };
+      }
+
+      const { data: createdWallet } = await client
+        .from('wallets')
+        .insert({
+          user_id: userId,
+          balance: currentBalance,
+          total_deposited: 0,
+          total_withdrawn: 0,
+          status: 'active',
+        })
+        .select('*')
+        .single();
+
+      return { profile, wallet: createdWallet ?? null };
+    } catch {
+      return { profile, wallet: null };
+    }
   }
 
-  // ─── 2. Deposit Funds (Atomic via RPC with fallback) ─────────────────────────
-
-  async deposit(userId: string, dto: DepositDto) {
+  /**
+   * Sum pending request amounts for a user by request type.
+   */
+  private async getPendingSums(userId: string): Promise<{
+    pendingDeposits: number;
+    pendingWithdrawals: number;
+  }> {
     const client = this.supabaseService.getAdminClient();
-    const amount = Number(dto.amount);
-    const note =
-      dto.note ||
-      `Deposit via ${dto.paymentMethod || 'gateway'}${dto.referenceId ? ` (Ref: ${dto.referenceId})` : ''}`;
 
-    // 1. Try Supabase RPC for atomic execution
     try {
+      const { data, error } = await client
+        .from('wallet_requests')
+        .select('type, amount')
+        .eq('user_id', userId)
+        .eq('status', 'pending');
+
+      if (error || !data) {
+        return { pendingDeposits: 0, pendingWithdrawals: 0 };
+      }
+
+      let pendingDeposits = 0;
+      let pendingWithdrawals = 0;
+
+      for (const row of data) {
+        const amt = Number(row.amount ?? 0);
+        if (row.type === 'deposit') {
+          pendingDeposits += amt;
+        } else if (row.type === 'withdrawal') {
+          pendingWithdrawals += amt;
+        }
+      }
+
+      return {
+        pendingDeposits: Number(pendingDeposits.toFixed(2)),
+        pendingWithdrawals: Number(pendingWithdrawals.toFixed(2)),
+      };
+    } catch {
+      return { pendingDeposits: 0, pendingWithdrawals: 0 };
+    }
+  }
+
+  /**
+   * Atomically update wallet balance (via RPC with direct query fallback) and log to transactions.
+   */
+  private async applyBalanceChange(
+    userId: string,
+    delta: number,
+    type: string,
+    options: {
+      orderId?: string | null;
+      note?: string;
+      transactionId?: string | null;
+      clampZeroOnDebit?: boolean;
+    } = {},
+  ): Promise<{
+    previousBalance: number;
+    newBalance: number;
+    transactionId: string | null;
+  }> {
+    const client = this.supabaseService.getAdminClient();
+    const orderId = options.orderId ?? null;
+    const note = options.note ?? null;
+    const externalTrxId = options.transactionId ?? null;
+
+    // 1. Try Supabase atomic RPC first
+    try {
+      const rpcParams: Record<string, any> = {
+        p_user_id: userId,
+        p_amount: delta,
+        p_type: type,
+        p_order_id: orderId,
+        p_note: note,
+      };
+      if (externalTrxId) {
+        rpcParams.p_transaction_id = externalTrxId;
+      }
+
       const { data: rpcResult, error: rpcError } = await client.rpc(
         'update_wallet_balance',
-        {
-          p_user_id: userId,
-          p_amount: amount,
-          p_type: 'deposit',
-          p_order_id: null,
-          p_note: note,
-        },
+        rpcParams,
       );
 
       if (!rpcError && rpcResult) {
         return {
-          success: true,
-          userId,
-          amount,
+          previousBalance: Number(rpcResult.previousBalance ?? 0),
           newBalance: Number(rpcResult.newBalance),
-          transactionId: rpcResult.transactionId,
-          type: 'deposit',
-          message: `Successfully deposited ৳${amount} to wallet.`,
+          transactionId: rpcResult.transactionId ?? null,
         };
       }
+      if (rpcError) {
+        // Propagate business errors from RPC (like insufficient funds) immediately
+        if (
+          typeof rpcError.message === 'string' &&
+          rpcError.message.toLowerCase().includes('insufficient wallet balance')
+        ) {
+          throw new BadRequestException(rpcError.message);
+        }
+        this.logger.warn(
+          `RPC update_wallet_balance returned error, using direct fallback: ${rpcError.message}`,
+        );
+      }
     } catch (e: any) {
+      if (e instanceof BadRequestException) {
+        throw e;
+      }
       this.logger.warn(
         `RPC update_wallet_balance failed, using direct query fallback: ${e.message}`,
       );
     }
 
-    // 2. Direct fallback
-    const { data: profile } = await client
-      .from('profiles')
-      .select('wallet_balance')
-      .eq('id', userId)
-      .single();
-
-    const currentBal = Number(profile?.wallet_balance ?? 0.0);
-    const newBalance = currentBal + amount;
-
-    await client
-      .from('profiles')
-      .update({ wallet_balance: newBalance })
-      .eq('id', userId);
-
-    const { data: trx } = await client
-      .from('transactions')
-      .insert({
-        user_id: userId,
-        type: 'deposit',
-        amount,
-        note,
-        created_at: new Date().toISOString(),
-      })
-      .select()
-      .single();
-
-    return {
-      success: true,
-      userId,
-      amount,
-      newBalance,
-      transactionId: trx?.id,
-      type: 'deposit',
-      message: `Successfully deposited ৳${amount} to wallet.`,
-    };
-  }
-
-  // ─── 3. Request Withdrawal (Atomic via RPC with fallback) ────────────────────
-
-  async withdraw(userId: string, dto: WithdrawDto) {
-    const client = this.supabaseService.getAdminClient();
-    const amount = Number(dto.amount);
-    const note =
-      dto.note ||
-      `Withdrawal via ${dto.paymentMethod || 'payout'}${dto.accountNumber ? ` to ${dto.accountNumber}` : ''}`;
-
-    // Verify current balance first
+    // 2. Direct fallback updating profiles, wallets, and transactions
     const { data: profile, error: profErr } = await client
       .from('profiles')
       .select('wallet_balance')
@@ -186,77 +355,708 @@ export class WalletService {
       .single();
 
     if (profErr || !profile) {
-      throw new NotFoundException('User profile not found');
+      throw new NotFoundException(`User profile for "${userId}" not found`);
     }
 
-    const currentBal = Number(profile.wallet_balance ?? 0.0);
-    if (currentBal < amount) {
-      throw new BadRequestException(
-        `Insufficient balance. Current balance is ৳${currentBal}, requested withdrawal is ৳${amount}`,
-      );
-    }
+    const currentBalance = Number(profile.wallet_balance ?? 0.0);
+    let newBalance = currentBalance + delta;
 
-    // 1. Try Supabase RPC for atomic execution
-    try {
-      const { data: rpcResult, error: rpcError } = await client.rpc(
-        'update_wallet_balance',
-        {
-          p_user_id: userId,
-          p_amount: -amount,
-          p_type: 'withdrawal',
-          p_order_id: null,
-          p_note: note,
-        },
-      );
-
-      if (!rpcError && rpcResult) {
-        return {
-          success: true,
-          userId,
-          amount,
-          newBalance: Number(rpcResult.newBalance),
-          transactionId: rpcResult.transactionId,
-          type: 'withdrawal',
-          message: `Withdrawal request of ৳${amount} submitted successfully.`,
-        };
+    if (delta < 0 && newBalance < 0) {
+      if (options.clampZeroOnDebit) {
+        newBalance = 0;
+      } else {
+        throw new BadRequestException(
+          `Insufficient wallet balance. Current: ৳${currentBalance}, requested debit: ৳${Math.abs(delta)}`,
+        );
       }
-    } catch (e: any) {
-      this.logger.warn(
-        `RPC update_wallet_balance failed, using direct query fallback: ${e.message}`,
-      );
     }
 
-    // 2. Direct fallback
-    const newBalance = currentBal - amount;
+    const now = new Date().toISOString();
+
     await client
       .from('profiles')
       .update({ wallet_balance: newBalance })
       .eq('id', userId);
 
+    // Best-effort sync with wallets table
+    try {
+      const { data: existingWallet } = await client
+        .from('wallets')
+        .select('id, total_deposited, total_withdrawn')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      const depositDelta = type === 'deposit' && delta > 0 ? delta : 0;
+      const withdrawDelta =
+        type === 'withdrawal' && delta < 0 ? Math.abs(delta) : 0;
+
+      if (existingWallet) {
+        await client
+          .from('wallets')
+          .update({
+            balance: newBalance,
+            total_deposited:
+              Number(existingWallet.total_deposited ?? 0) + depositDelta,
+            total_withdrawn:
+              Number(existingWallet.total_withdrawn ?? 0) + withdrawDelta,
+            updated_at: now,
+          })
+          .eq('user_id', userId);
+      } else {
+        await client.from('wallets').insert({
+          user_id: userId,
+          balance: newBalance,
+          total_deposited: depositDelta,
+          total_withdrawn: withdrawDelta,
+          status: 'active',
+          updated_at: now,
+        });
+      }
+    } catch (syncErr: any) {
+      this.logger.warn(`Failed to sync wallets table: ${syncErr.message}`);
+    }
+
+    const trxPayload: Record<string, any> = {
+      user_id: userId,
+      type,
+      amount: Math.abs(delta),
+      note,
+      created_at: now,
+    };
+    if (orderId) {
+      trxPayload.order_id = orderId;
+    }
+    if (externalTrxId) {
+      trxPayload.transaction_id = externalTrxId;
+    }
+
     const { data: trx } = await client
       .from('transactions')
-      .insert({
-        user_id: userId,
-        type: 'withdrawal',
-        amount,
-        note,
-        created_at: new Date().toISOString(),
-      })
+      .insert(trxPayload)
       .select()
       .single();
 
     return {
-      success: true,
-      userId,
-      amount,
+      previousBalance: currentBalance,
       newBalance,
-      transactionId: trx?.id,
-      type: 'withdrawal',
-      message: `Withdrawal request of ৳${amount} submitted successfully.`,
+      transactionId: trx?.id ?? null,
     };
   }
 
-  // ─── 4. Lock Escrow (Order Creation) ─────────────────────────────────────────
+  // ─── 1. Get Wallet & Balance ────────────────────────────────────────────────
+
+  async getWallet(userId: string): Promise<FormattedWallet> {
+    const { profile, wallet } = await this.ensureWallet(userId);
+    const { pendingDeposits, pendingWithdrawals } =
+      await this.getPendingSums(userId);
+
+    const balance = Number(wallet?.balance ?? profile.wallet_balance ?? 0.0);
+    const availableBalance = Number(
+      Math.max(0, balance - pendingWithdrawals).toFixed(2),
+    );
+
+    return {
+      id: wallet?.id ?? null,
+      userId: profile.id,
+      name: profile.name,
+      balance,
+      availableBalance,
+      pendingDeposits,
+      pendingWithdrawals,
+      totalDeposited: Number(wallet?.total_deposited ?? 0.0),
+      totalWithdrawn: Number(wallet?.total_withdrawn ?? 0.0),
+      status: wallet?.status ?? 'active',
+      createdAt: wallet?.created_at ?? null,
+      updatedAt: wallet?.updated_at ?? null,
+    };
+  }
+
+  async getBalance(userId: string) {
+    const walletInfo = await this.getWallet(userId);
+    return {
+      walletId: walletInfo.id,
+      userId: walletInfo.userId,
+      name: walletInfo.name,
+      balance: walletInfo.balance,
+      availableBalance: walletInfo.availableBalance,
+      pendingDeposits: walletInfo.pendingDeposits,
+      pendingWithdrawals: walletInfo.pendingWithdrawals,
+      totalDeposited: walletInfo.totalDeposited,
+      totalWithdrawn: walletInfo.totalWithdrawn,
+      status: walletInfo.status,
+    };
+  }
+
+  // ─── 2. Request Deposit (Pending Admin Verification) ────────────────────────
+
+  async deposit(userId: string, dto: DepositDto) {
+    const client = this.supabaseService.getAdminClient();
+    const amount = Number(dto.amount);
+    const transactionId = (dto.transactionId ?? dto.referenceId)?.trim();
+
+    if (!transactionId) {
+      throw new BadRequestException(
+        'Transaction ID is required for deposit requests',
+      );
+    }
+
+    const { profile, wallet } = await this.ensureWallet(userId);
+
+    if (wallet?.status === 'frozen') {
+      throw new ForbiddenException(
+        'Your wallet is currently frozen and cannot accept deposit requests',
+      );
+    }
+
+    // Prevent duplicate deposit submissions with the same transaction ID
+    const { data: existingReq, error: dupErr } = await client
+      .from('wallet_requests')
+      .select('id, status')
+      .eq('type', 'deposit')
+      .eq('transaction_id', transactionId)
+      .in('status', ['pending', 'approved'])
+      .limit(1);
+
+    if (!dupErr && existingReq && existingReq.length > 0) {
+      throw new BadRequestException(
+        `A deposit request with transaction ID "${transactionId}" already exists (${existingReq[0].status})`,
+      );
+    }
+
+    const currentBalance = Number(
+      wallet?.balance ?? profile.wallet_balance ?? 0.0,
+    );
+    const paymentMethod = dto.paymentMethod?.trim() || null;
+    const accountNumber = dto.accountNumber?.trim() || null;
+    const note =
+      dto.note?.trim() ||
+      `Deposit request via ${paymentMethod || 'gateway'} (TrxID: ${transactionId})`;
+
+    const { data: created, error: insertErr } = await client
+      .from('wallet_requests')
+      .insert({
+        wallet_id: wallet?.id ?? null,
+        user_id: userId,
+        type: 'deposit',
+        amount,
+        transaction_id: transactionId,
+        payment_method: paymentMethod,
+        account_number: accountNumber,
+        status: 'pending',
+        note,
+      })
+      .select('*')
+      .single();
+
+    if (insertErr || !created) {
+      this.logger.error(
+        `Failed to create deposit request for ${userId}`,
+        insertErr,
+      );
+      throw new InternalServerErrorException(
+        'Failed to submit deposit request',
+      );
+    }
+
+    await this.sendNotificationSafely(
+      userId,
+      'Deposit Request Submitted',
+      `Your deposit request of ৳${amount} (TrxID: ${transactionId}) has been submitted and is awaiting admin verification.`,
+      'payment',
+      { requestId: created.id, type: 'deposit', transactionId, amount },
+    );
+
+    return {
+      success: true,
+      requestId: created.id,
+      walletId: created.wallet_id ?? null,
+      userId,
+      type: 'deposit',
+      amount,
+      transactionId,
+      paymentMethod,
+      accountNumber,
+      status: created.status ?? 'pending',
+      currentBalance,
+      message: `Deposit request of ৳${amount} submitted and pending admin verification.`,
+    };
+  }
+
+  // ─── 3. Request Withdrawal (Pending Admin Verification) ─────────────────────
+
+  async withdraw(userId: string, dto: WithdrawDto) {
+    const client = this.supabaseService.getAdminClient();
+    const amount = Number(dto.amount);
+
+    const { profile, wallet } = await this.ensureWallet(userId);
+
+    if (wallet?.status === 'frozen') {
+      throw new ForbiddenException(
+        'Your wallet is currently frozen and cannot accept withdrawal requests',
+      );
+    }
+
+    const currentBalance = Number(
+      wallet?.balance ?? profile.wallet_balance ?? 0.0,
+    );
+    const { pendingWithdrawals } = await this.getPendingSums(userId);
+    const availableBalance = Math.max(0, currentBalance - pendingWithdrawals);
+
+    if (availableBalance < amount) {
+      throw new BadRequestException(
+        `Insufficient available balance. Current balance is ৳${currentBalance}, pending withdrawals: ৳${pendingWithdrawals}, requested withdrawal is ৳${amount}`,
+      );
+    }
+
+    const paymentMethod = dto.paymentMethod?.trim() || null;
+    const accountNumber = dto.accountNumber?.trim() || null;
+    const transactionId = dto.transactionId?.trim() || null;
+    const note =
+      dto.note?.trim() ||
+      `Withdrawal request via ${paymentMethod || 'payout'}${accountNumber ? ` to ${accountNumber}` : ''}`;
+
+    const { data: created, error: insertErr } = await client
+      .from('wallet_requests')
+      .insert({
+        wallet_id: wallet?.id ?? null,
+        user_id: userId,
+        type: 'withdrawal',
+        amount,
+        transaction_id: transactionId,
+        payment_method: paymentMethod,
+        account_number: accountNumber,
+        status: 'pending',
+        note,
+      })
+      .select('*')
+      .single();
+
+    if (insertErr || !created) {
+      this.logger.error(
+        `Failed to create withdrawal request for ${userId}`,
+        insertErr,
+      );
+      throw new InternalServerErrorException(
+        'Failed to submit withdrawal request',
+      );
+    }
+
+    await this.sendNotificationSafely(
+      userId,
+      'Withdrawal Request Submitted',
+      `Your withdrawal request of ৳${amount} has been submitted and is awaiting admin verification.`,
+      'payment',
+      { requestId: created.id, type: 'withdrawal', amount },
+    );
+
+    return {
+      success: true,
+      requestId: created.id,
+      walletId: created.wallet_id ?? null,
+      userId,
+      type: 'withdrawal',
+      amount,
+      transactionId: created.transaction_id ?? null,
+      paymentMethod,
+      accountNumber,
+      status: created.status ?? 'pending',
+      currentBalance,
+      availableBalance: Number((availableBalance - amount).toFixed(2)),
+      message: `Withdrawal request of ৳${amount} submitted and pending admin verification.`,
+    };
+  }
+
+  // ─── 4. List User Wallet Requests (Deposit / Withdraw History & Status) ─────
+
+  async getMyWalletRequests(userId: string, query?: QueryWalletRequestDto) {
+    const client = this.supabaseService.getAdminClient();
+
+    let dbQuery = client
+      .from('wallet_requests')
+      .select('*', { count: 'exact' })
+      .eq('user_id', userId);
+
+    if (query?.type && query.type !== 'all') {
+      dbQuery = dbQuery.eq('type', query.type);
+    }
+    if (query?.status && query.status !== 'all') {
+      dbQuery = dbQuery.eq('status', query.status);
+    }
+
+    const page = query?.page && query.page > 0 ? query.page : 1;
+    const limit = query?.limit && query.limit > 0 ? query.limit : 10;
+    const from = (page - 1) * limit;
+    const to = from + limit - 1;
+
+    dbQuery = dbQuery.order('created_at', { ascending: false }).range(from, to);
+
+    const { data, count, error } = await dbQuery;
+
+    if (error) {
+      this.logger.error(`Failed to list wallet requests for ${userId}`, error);
+      throw new InternalServerErrorException(
+        'Failed to retrieve wallet requests',
+      );
+    }
+
+    const total = count ?? (data?.length || 0);
+    const totalPages = Math.ceil(total / limit);
+
+    return {
+      data: (data || []).map((row) => this.formatWalletRequest(row)),
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages,
+      },
+    };
+  }
+
+  async getWalletRequestById(
+    requestId: string,
+    userId: string,
+    userRole?: string,
+  ): Promise<FormattedWalletRequest> {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data, error } = await client
+      .from('wallet_requests')
+      .select('*, user:user_id(id, name, phone, role, wallet_balance)')
+      .eq('id', requestId)
+      .single();
+
+    if (error || !data) {
+      throw new NotFoundException(
+        `Wallet request with ID "${requestId}" not found`,
+      );
+    }
+
+    const isOwnerOrAdmin =
+      data.user_id === userId || userRole?.toUpperCase() === 'ADMIN';
+
+    if (!isOwnerOrAdmin) {
+      throw new ForbiddenException(
+        'Access denied: You do not own this wallet request',
+      );
+    }
+
+    return this.formatWalletRequest(data);
+  }
+
+  // ─── 5. Admin: List All Wallets & Requests, and Verify Deposit/Withdraw ─────
+
+  async adminListWallets(filter?: AdminWalletFilterDto) {
+    const client = this.supabaseService.getAdminClient();
+
+    let dbQuery = client
+      .from('wallets')
+      .select('*, user:user_id(id, name, phone, role)', { count: 'exact' });
+
+    if (filter?.status && filter.status !== 'all') {
+      dbQuery = dbQuery.eq('status', filter.status);
+    }
+
+    const page = filter?.page && filter.page > 0 ? filter.page : 1;
+    const limit = filter?.limit && filter.limit > 0 ? filter.limit : 20;
+    const from = (page - 1) * limit;
+    const to = from + limit - 1;
+
+    dbQuery = dbQuery.order('updated_at', { ascending: false }).range(from, to);
+
+    const { data, count, error } = await dbQuery;
+
+    if (error) {
+      this.logger.error('Failed to list wallets for admin', error);
+      throw new InternalServerErrorException('Failed to retrieve wallets');
+    }
+
+    const total = count ?? (data?.length || 0);
+    const totalPages = Math.ceil(total / limit);
+
+    return {
+      data: (data || []).map((w: any) => ({
+        id: w.id,
+        userId: w.user_id,
+        name: w.user?.name ?? '',
+        balance: Number(w.balance ?? 0),
+        totalDeposited: Number(w.total_deposited ?? 0),
+        totalWithdrawn: Number(w.total_withdrawn ?? 0),
+        status: w.status ?? 'active',
+        createdAt: w.created_at,
+        updatedAt: w.updated_at,
+        user: w.user
+          ? {
+              id: w.user.id,
+              name: w.user.name,
+              phone: w.user.phone ?? null,
+              role: w.user.role,
+            }
+          : undefined,
+      })),
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages,
+      },
+    };
+  }
+
+  async adminListWalletRequests(filter?: AdminWalletRequestFilterDto) {
+    const client = this.supabaseService.getAdminClient();
+
+    let dbQuery = client
+      .from('wallet_requests')
+      .select('*, user:user_id(id, name, phone, role, wallet_balance)', {
+        count: 'exact',
+      });
+
+    if (filter?.type && filter.type !== 'all') {
+      dbQuery = dbQuery.eq('type', filter.type);
+    }
+    if (filter?.status && filter.status !== 'all') {
+      dbQuery = dbQuery.eq('status', filter.status);
+    }
+    if (filter?.userId) {
+      dbQuery = dbQuery.eq('user_id', filter.userId);
+    }
+    if (filter?.search) {
+      const s = filter.search.trim();
+      dbQuery = dbQuery.or(
+        `transaction_id.ilike.%${s}%,account_number.ilike.%${s}%`,
+      );
+    }
+
+    const page = filter?.page && filter.page > 0 ? filter.page : 1;
+    const limit = filter?.limit && filter.limit > 0 ? filter.limit : 20;
+    const from = (page - 1) * limit;
+    const to = from + limit - 1;
+
+    dbQuery = dbQuery.order('created_at', { ascending: false }).range(from, to);
+
+    const { data, count, error } = await dbQuery;
+
+    if (error) {
+      this.logger.error('Failed to list wallet requests for admin', error);
+      throw new InternalServerErrorException(
+        'Failed to retrieve wallet requests',
+      );
+    }
+
+    const total = count ?? (data?.length || 0);
+    const totalPages = Math.ceil(total / limit);
+
+    return {
+      data: (data || []).map((row) => this.formatWalletRequest(row)),
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages,
+      },
+    };
+  }
+
+  async verifyWalletRequest(
+    requestId: string,
+    adminId: string | null,
+    dto: VerifyWalletRequestDto,
+  ) {
+    const client = this.supabaseService.getAdminClient();
+
+    // 1. Fetch existing wallet request
+    const { data: request, error: fetchErr } = await client
+      .from('wallet_requests')
+      .select('*')
+      .eq('id', requestId)
+      .single();
+
+    if (fetchErr || !request) {
+      throw new NotFoundException(
+        `Wallet request with ID "${requestId}" not found`,
+      );
+    }
+
+    if (request.status !== 'pending') {
+      throw new BadRequestException(
+        `Wallet request has already been ${request.status}`,
+      );
+    }
+
+    const now = new Date().toISOString();
+    const adminNote = dto.adminNote?.trim() || null;
+
+    // 2. Rejection path (no balance modification)
+    if (dto.status === 'rejected') {
+      const { data: rejected, error: rejErr } = await client
+        .from('wallet_requests')
+        .update({
+          status: 'rejected',
+          admin_note: adminNote,
+          verified_by: adminId,
+          verified_at: now,
+          updated_at: now,
+        })
+        .eq('id', requestId)
+        .eq('status', 'pending')
+        .select('*')
+        .single();
+
+      if (rejErr || !rejected) {
+        throw new BadRequestException(
+          'Wallet request could not be rejected or was already processed',
+        );
+      }
+
+      const typeLabel = request.type === 'deposit' ? 'Deposit' : 'Withdrawal';
+      await this.sendNotificationSafely(
+        request.user_id,
+        `${typeLabel} Request Rejected`,
+        `Your ${request.type} request of ৳${Number(request.amount)} was rejected by admin.${adminNote ? ` Reason: ${adminNote}` : ''}`,
+        'payment',
+        { requestId, status: 'rejected', type: request.type, adminNote },
+      );
+
+      return {
+        success: true,
+        request: this.formatWalletRequest(rejected),
+        message: `${typeLabel} request rejected.`,
+      };
+    }
+
+    // 3. Approval path: verify balance for withdrawals, claim row, then add/deduct amount
+    const amount = Number(request.amount);
+    const isDeposit = request.type === 'deposit';
+    const finalTransactionId =
+      dto.transactionId?.trim() || request.transaction_id || null;
+
+    if (!isDeposit) {
+      const { data: profile, error: profErr } = await client
+        .from('profiles')
+        .select('wallet_balance')
+        .eq('id', request.user_id)
+        .single();
+
+      if (profErr || !profile) {
+        throw new NotFoundException(
+          `User profile for "${request.user_id}" not found`,
+        );
+      }
+
+      const currentBalance = Number(profile.wallet_balance ?? 0);
+      if (currentBalance < amount) {
+        throw new BadRequestException(
+          `Insufficient balance to approve withdrawal. Current: ৳${currentBalance}, requested: ৳${amount}`,
+        );
+      }
+    }
+
+    // Atomically claim the pending request so concurrent verifications cannot double-apply
+    const { data: claimed, error: claimErr } = await client
+      .from('wallet_requests')
+      .update({
+        status: 'approved',
+        transaction_id: finalTransactionId,
+        admin_note: adminNote,
+        verified_by: adminId,
+        verified_at: now,
+        updated_at: now,
+      })
+      .eq('id', requestId)
+      .eq('status', 'pending')
+      .select('*')
+      .single();
+
+    if (claimErr || !claimed) {
+      throw new BadRequestException(
+        'Wallet request could not be approved or was already processed',
+      );
+    }
+
+    const delta = isDeposit ? amount : -amount;
+    const ledgerNote =
+      request.note ||
+      `${isDeposit ? 'Approved deposit' : 'Approved withdrawal'}${finalTransactionId ? ` (TrxID: ${finalTransactionId})` : ''}`;
+
+    let balanceResult: {
+      previousBalance: number;
+      newBalance: number;
+      transactionId: string | null;
+    };
+
+    try {
+      balanceResult = await this.applyBalanceChange(
+        request.user_id,
+        delta,
+        request.type,
+        {
+          note: ledgerNote,
+          transactionId: finalTransactionId,
+        },
+      );
+    } catch (err) {
+      // Roll back claim if balance update failed
+      await client
+        .from('wallet_requests')
+        .update({
+          status: 'pending',
+          verified_by: null,
+          verified_at: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', requestId);
+      throw err;
+    }
+
+    let finalRequest = claimed;
+    if (balanceResult.transactionId) {
+      const { data: linked } = await client
+        .from('wallet_requests')
+        .update({ ledger_transaction_id: balanceResult.transactionId })
+        .eq('id', requestId)
+        .select('*')
+        .single();
+      if (linked) {
+        finalRequest = linked;
+      }
+    }
+
+    const typeLabel = isDeposit ? 'Deposit' : 'Withdrawal';
+    await this.sendNotificationSafely(
+      request.user_id,
+      `${typeLabel} Approved`,
+      isDeposit
+        ? `Your deposit of ৳${amount} has been verified and added to your wallet. New balance: ৳${balanceResult.newBalance}.`
+        : `Your withdrawal of ৳${amount} has been verified and deducted from your wallet. New balance: ৳${balanceResult.newBalance}.`,
+      'payment',
+      {
+        requestId,
+        status: 'approved',
+        type: request.type,
+        amount,
+        newBalance: balanceResult.newBalance,
+        transactionId: finalTransactionId,
+        ledgerTransactionId: balanceResult.transactionId,
+      },
+    );
+
+    return {
+      success: true,
+      request: this.formatWalletRequest(finalRequest),
+      userId: request.user_id,
+      type: request.type,
+      amount,
+      previousBalance: balanceResult.previousBalance,
+      newBalance: balanceResult.newBalance,
+      ledgerTransactionId: balanceResult.transactionId,
+      message: isDeposit
+        ? `Deposit of ৳${amount} verified and added to wallet.`
+        : `Withdrawal of ৳${amount} verified and deducted from wallet.`,
+    };
+  }
+
+  // ─── 6. Lock Escrow (Order Creation) ────────────────────────────────────────
 
   async lockEscrow(
     buyerIdOrOrderId: string,
@@ -286,39 +1086,14 @@ export class WalletService {
     const client = this.supabaseService.getAdminClient();
 
     // 1. Deduct from buyer wallet
-    try {
-      await client.rpc('update_wallet_balance', {
-        p_user_id: buyerId,
-        p_amount: -amount,
-        p_type: 'escrow',
-        p_order_id: orderId,
-        p_note: `Escrow hold for order #${orderId}`,
-      });
-    } catch (e: any) {
-      const { data: buyer } = await client
-        .from('profiles')
-        .select('wallet_balance')
-        .eq('id', buyerId)
-        .single();
-      const current = Number(buyer?.wallet_balance ?? 0);
-      const updated = Math.max(0, current - amount);
-      await client
-        .from('profiles')
-        .update({ wallet_balance: updated })
-        .eq('id', buyerId);
-
-      await client.from('transactions').insert({
-        user_id: buyerId,
-        order_id: orderId,
-        type: 'escrow',
-        amount,
-        note: `Escrow hold for order #${orderId}`,
-        created_at: new Date().toISOString(),
-      });
-    }
+    await this.applyBalanceChange(buyerId, -amount, 'escrow', {
+      orderId,
+      note: `Escrow hold for order #${orderId}`,
+      clampZeroOnDebit: true,
+    });
 
     // 2. Insert into escrow_locks table (status: locked)
-    const { data: lock, error: lockErr } = await client
+    const { error: lockErr } = await client
       .from('escrow_locks')
       .upsert(
         {
@@ -347,20 +1122,18 @@ export class WalletService {
     };
   }
 
-  // ─── 5. Release Escrow (Order Delivery) ──────────────────────────────────────
+  // ─── 7. Release Escrow (Order Delivery) ─────────────────────────────────────
 
   async releaseEscrow(orderId: string, customAmount?: number) {
     this.logger.log(`Releasing escrow for Order #${orderId}`);
     const client = this.supabaseService.getAdminClient();
 
-    // 1. Fetch escrow lock
     const { data: lock } = await client
       .from('escrow_locks')
       .select('*')
       .eq('order_id', orderId)
       .maybeSingle();
 
-    // 2. Fetch order to get farmer_id and commission
     const { data: order, error: orderErr } = await client
       .from('orders')
       .select('*')
@@ -380,40 +1153,11 @@ export class WalletService {
     const commission = Number(order.commission ?? 0.0);
     const netPayout = Math.max(0, totalAmount - commission);
 
-    // 3. Credit farmer wallet
-    try {
-      await client.rpc('update_wallet_balance', {
-        p_user_id: order.farmer_id,
-        p_amount: netPayout,
-        p_type: 'release',
-        p_order_id: orderId,
-        p_note: `Escrow release for order #${orderId} (Net after ৳${commission} fee)`,
-      });
-    } catch (e: any) {
-      const { data: farmer } = await client
-        .from('profiles')
-        .select('wallet_balance')
-        .eq('id', order.farmer_id)
-        .single();
-      const current = Number(farmer?.wallet_balance ?? 0);
-      const updated = current + netPayout;
+    await this.applyBalanceChange(order.farmer_id, netPayout, 'release', {
+      orderId,
+      note: `Escrow release for order #${orderId} (Net after ৳${commission} fee)`,
+    });
 
-      await client
-        .from('profiles')
-        .update({ wallet_balance: updated })
-        .eq('id', order.farmer_id);
-
-      await client.from('transactions').insert({
-        user_id: order.farmer_id,
-        order_id: orderId,
-        type: 'release',
-        amount: netPayout,
-        note: `Escrow release for order #${orderId} (Net after ৳${commission} fee)`,
-        created_at: new Date().toISOString(),
-      });
-    }
-
-    // 4. Update escrow_locks.status = 'released'
     await client
       .from('escrow_locks')
       .update({ status: 'released' })
@@ -431,20 +1175,18 @@ export class WalletService {
     };
   }
 
-  // ─── 6. Refund Escrow (Order Cancellation) ──────────────────────────────────
+  // ─── 8. Refund Escrow (Order Cancellation) ──────────────────────────────────
 
   async refundEscrow(orderId: string) {
     this.logger.log(`Refunding escrow for Order #${orderId}`);
     const client = this.supabaseService.getAdminClient();
 
-    // 1. Fetch escrow lock
     const { data: lock } = await client
       .from('escrow_locks')
       .select('*')
       .eq('order_id', orderId)
       .maybeSingle();
 
-    // 2. Fetch order to get buyer_id and amount
     const { data: order, error: orderErr } = await client
       .from('orders')
       .select('*')
@@ -459,40 +1201,11 @@ export class WalletService {
       ? Number(lock.amount)
       : Number(order.final_price) * Number(order.quantity);
 
-    // 3. Credit full amount back to buyer
-    try {
-      await client.rpc('update_wallet_balance', {
-        p_user_id: order.buyer_id,
-        p_amount: refundAmount,
-        p_type: 'refund',
-        p_order_id: orderId,
-        p_note: `Escrow refund for cancelled order #${orderId}`,
-      });
-    } catch (e: any) {
-      const { data: buyer } = await client
-        .from('profiles')
-        .select('wallet_balance')
-        .eq('id', order.buyer_id)
-        .single();
-      const current = Number(buyer?.wallet_balance ?? 0);
-      const updated = current + refundAmount;
+    await this.applyBalanceChange(order.buyer_id, refundAmount, 'refund', {
+      orderId,
+      note: `Escrow refund for cancelled order #${orderId}`,
+    });
 
-      await client
-        .from('profiles')
-        .update({ wallet_balance: updated })
-        .eq('id', order.buyer_id);
-
-      await client.from('transactions').insert({
-        user_id: order.buyer_id,
-        order_id: orderId,
-        type: 'refund',
-        amount: refundAmount,
-        note: `Escrow refund for cancelled order #${orderId}`,
-        created_at: new Date().toISOString(),
-      });
-    }
-
-    // 4. Update escrow_locks.status = 'refunded'
     await client
       .from('escrow_locks')
       .update({ status: 'refunded' })
@@ -508,7 +1221,7 @@ export class WalletService {
     };
   }
 
-  // ─── 7. Transaction History ─────────────────────────────────────────────────
+  // ─── 9. Transaction History ─────────────────────────────────────────────────
 
   async getTransactions(userId: string, query?: QueryTransactionDto) {
     const client = this.supabaseService.getAdminClient();
@@ -550,7 +1263,7 @@ export class WalletService {
     };
   }
 
-  // ─── 8. Active Escrow Locks ─────────────────────────────────────────────────
+  // ─── 10. Active Escrow Locks ────────────────────────────────────────────────
 
   async getEscrowLocks(userId: string) {
     const client = this.supabaseService.getAdminClient();
@@ -569,12 +1282,11 @@ export class WalletService {
     return (data || []).map((row) => this.formatEscrow(row));
   }
 
-  // ─── 9. Escrow Details for an Order (Participant Only) ──────────────────────
+  // ─── 11. Escrow Details for an Order (Participant Only) ─────────────────────
 
   async getEscrowByOrderId(orderId: string, userId: string, userRole?: string) {
     const client = this.supabaseService.getAdminClient();
 
-    // Verify order participant
     const { data: order, error: orderErr } = await client
       .from('orders')
       .select('*')

@@ -30,10 +30,14 @@ import {
   UpdateOrderStatusDto,
   AdminOrderFilterDto,
   AdminProductFilterDto,
+  AdminWalletFilterDto,
+  AdminWalletRequestFilterDto,
+  VerifyWalletRequestDto,
 } from './dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Role } from '@prisma/client';
 
 @ApiTags('Admin')
@@ -193,6 +197,90 @@ export class AdminController {
   @ApiResponse({ status: HttpStatus.OK, description: 'Escrow released.' })
   async forceReleaseEscrow(@Param('orderId') orderId: string) {
     const result = await this.adminService.forceReleaseEscrow(orderId);
+    return {
+      success: true,
+      data: result,
+    };
+  }
+
+  // ─── 10b. GET /wallets (List all user wallets) ──────────────────────────────
+
+  @Get('wallets')
+  @ApiOperation({ summary: 'List all user wallets with balances and totals' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Paginated list of wallets.',
+  })
+  async getWallets(@Query() filter: AdminWalletFilterDto) {
+    const result = await this.adminService.getWallets(filter);
+    return {
+      success: true,
+      data: result.data,
+      meta: result.meta,
+    };
+  }
+
+  // ─── 10c. GET /wallet/requests (List deposit/withdrawal requests) ───────────
+
+  @Get('wallet/requests')
+  @ApiOperation({
+    summary:
+      'List all user deposit and withdrawal requests with status and transaction IDs',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Paginated list of wallet deposit/withdrawal requests.',
+  })
+  async getWalletRequests(@Query() filter: AdminWalletRequestFilterDto) {
+    const result = await this.adminService.getWalletRequests(filter);
+    return {
+      success: true,
+      data: result.data,
+      meta: result.meta,
+    };
+  }
+
+  // ─── 10d. GET /wallet/requests/:id (Single wallet request details) ──────────
+
+  @Get('wallet/requests/:id')
+  @ApiOperation({ summary: 'Get details of a single wallet request' })
+  @ApiParam({ name: 'id', description: 'Wallet request UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Wallet request details.',
+  })
+  async getWalletRequestById(@Param('id') id: string) {
+    const data = await this.adminService.getWalletRequestById(id);
+    return {
+      success: true,
+      data,
+    };
+  }
+
+  // ─── 10e. PATCH /wallet/requests/:id/verify (Approve or reject request) ─────
+
+  @Patch('wallet/requests/:id/verify')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Verify (approve or reject) a deposit or withdrawal request and add/deduct wallet balance',
+  })
+  @ApiParam({ name: 'id', description: 'Wallet request UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Wallet request verified and balance updated if approved.',
+  })
+  async verifyWalletRequest(
+    @Param('id') id: string,
+    @Body() dto: VerifyWalletRequestDto,
+    @CurrentUser() user: any,
+  ) {
+    const adminId = user?.supabaseId || user?.sub || user?.id || null;
+    const result = await this.adminService.verifyWalletRequest(
+      id,
+      adminId,
+      dto,
+    );
     return {
       success: true,
       data: result,

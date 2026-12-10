@@ -20,6 +20,9 @@ import {
   UpdateOrderStatusDto,
   AdminOrderFilterDto,
   AdminProductFilterDto,
+  AdminWalletFilterDto,
+  AdminWalletRequestFilterDto,
+  VerifyWalletRequestDto,
 } from './dto';
 import { generateCsv, CsvColumn } from './utils/csv.util';
 
@@ -609,6 +612,31 @@ export class AdminService {
   async forceReleaseEscrow(orderId: string) {
     this.logger.log(`Admin force releasing escrow for order #${orderId}`);
     return this.walletService.releaseEscrow(orderId);
+  }
+
+  // ─── 10b. Wallet & Deposit/Withdraw Request Verification ────────────────────
+
+  async getWallets(filter?: AdminWalletFilterDto) {
+    return this.walletService.adminListWallets(filter);
+  }
+
+  async getWalletRequests(filter?: AdminWalletRequestFilterDto) {
+    return this.walletService.adminListWalletRequests(filter);
+  }
+
+  async getWalletRequestById(requestId: string) {
+    return this.walletService.getWalletRequestById(requestId, '', 'ADMIN');
+  }
+
+  async verifyWalletRequest(
+    requestId: string,
+    adminId: string | null,
+    dto: VerifyWalletRequestDto,
+  ) {
+    this.logger.log(
+      `Admin ${adminId ?? 'unknown'} verifying wallet request #${requestId} -> ${dto.status}`,
+    );
+    return this.walletService.verifyWalletRequest(requestId, adminId, dto);
   }
 
   // ─── 11. Revenue Analytics (Grouped by Date) ────────────────────────────────

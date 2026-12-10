@@ -21,6 +21,7 @@ import { WalletService } from './wallet.service';
 import { DepositDto } from './dto/deposit.dto';
 import { WithdrawDto } from './dto/withdraw.dto';
 import { QueryTransactionDto } from './dto/query-transaction.dto';
+import { QueryWalletRequestDto } from './dto/query-wallet-request.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 
@@ -39,7 +40,26 @@ export class WalletController {
     return { userId, role: user?.role };
   }
 
-  // ─── 1. GET /balance (Get wallet balance) ──────────────────────────────────
+  // ─── 1. GET / (Full wallet info) ────────────────────────────────────────────
+
+  @Get()
+  @ApiOperation({
+    summary: 'Get authenticated user wallet details, totals, and pending sums',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Wallet details retrieved successfully.',
+  })
+  async getWallet(@CurrentUser() user: any) {
+    const { userId } = this.extractUser(user);
+    const wallet = await this.walletService.getWallet(userId);
+    return {
+      success: true,
+      data: wallet,
+    };
+  }
+
+  // ─── 2. GET /balance (Get wallet balance) ──────────────────────────────────
 
   @Get('balance')
   @ApiOperation({ summary: 'Get authenticated user wallet balance' })
@@ -50,9 +70,16 @@ export class WalletController {
       example: {
         success: true,
         data: {
+          walletId: 'wallet-uuid',
           userId: 'c56a4180-65aa-42ec-a945-5fd21dec0538',
           name: 'Rafiq Ahmed',
           balance: 15400.0,
+          availableBalance: 15400.0,
+          pendingDeposits: 0,
+          pendingWithdrawals: 0,
+          totalDeposited: 20000.0,
+          totalWithdrawn: 4600.0,
+          status: 'active',
         },
       },
     },
@@ -66,24 +93,34 @@ export class WalletController {
     };
   }
 
-  // ─── 2. POST /deposit (Deposit funds) ──────────────────────────────────────
+  // ─── 3. POST /deposit (Request deposit with transaction ID) ────────────────
 
   @Post('deposit')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Deposit funds into wallet' })
+  @ApiOperation({
+    summary:
+      'Submit a deposit request with payment transaction ID (pending admin verification)',
+  })
   @ApiResponse({
     status: HttpStatus.OK,
-    description: 'Funds successfully deposited to wallet.',
+    description:
+      'Deposit request submitted successfully and awaiting admin verification.',
     schema: {
       example: {
         success: true,
         data: {
+          requestId: 'req-uuid',
+          walletId: 'wallet-uuid',
           userId: 'c56a4180-65aa-42ec-a945-5fd21dec0538',
-          amount: 5000.0,
-          newBalance: 20400.0,
-          transactionId: 'trx-uuid',
           type: 'deposit',
-          message: 'Successfully deposited ৳5000 to wallet.',
+          amount: 5000.0,
+          transactionId: 'TRX987654321',
+          paymentMethod: 'bkash',
+          accountNumber: '01712345678',
+          status: 'pending',
+          currentBalance: 15400.0,
+          message:
+            'Deposit request of ৳5000 submitted and pending admin verification.',
         },
       },
     },
@@ -97,24 +134,35 @@ export class WalletController {
     };
   }
 
-  // ─── 3. POST /withdraw (Request withdrawal) ────────────────────────────────
+  // ─── 4. POST /withdraw (Request withdrawal) ────────────────────────────────
 
   @Post('withdraw')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Request withdrawal from wallet' })
+  @ApiOperation({
+    summary:
+      'Submit a withdrawal request from wallet (pending admin verification)',
+  })
   @ApiResponse({
     status: HttpStatus.OK,
-    description: 'Withdrawal processed and balance deducted.',
+    description:
+      'Withdrawal request submitted successfully and awaiting admin verification.',
     schema: {
       example: {
         success: true,
         data: {
+          requestId: 'req-uuid',
+          walletId: 'wallet-uuid',
           userId: 'c56a4180-65aa-42ec-a945-5fd21dec0538',
-          amount: 2000.0,
-          newBalance: 13400.0,
-          transactionId: 'trx-uuid',
           type: 'withdrawal',
-          message: 'Withdrawal request of ৳2000 submitted successfully.',
+          amount: 2000.0,
+          transactionId: null,
+          paymentMethod: 'bkash',
+          accountNumber: '01712345678',
+          status: 'pending',
+          currentBalance: 15400.0,
+          availableBalance: 13400.0,
+          message:
+            'Withdrawal request of ৳2000 submitted and pending admin verification.',
         },
       },
     },
@@ -128,7 +176,56 @@ export class WalletController {
     };
   }
 
-  // ─── 4. GET /transactions (Transaction history) ────────────────────────────
+  // ─── 5. GET /requests (Deposit & withdrawal request history) ───────────────
+
+  @Get('requests')
+  @ApiOperation({
+    summary:
+      'Get paginated deposit and withdrawal requests with status for authenticated user',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Paginated wallet requests list.',
+  })
+  async getMyWalletRequests(
+    @CurrentUser() user: any,
+    @Query() query: QueryWalletRequestDto,
+  ) {
+    const { userId } = this.extractUser(user);
+    const result = await this.walletService.getMyWalletRequests(userId, query);
+    return {
+      success: true,
+      data: result.data,
+      meta: result.meta,
+    };
+  }
+
+  // ─── 6. GET /requests/:id (Single request details) ─────────────────────────
+
+  @Get('requests/:id')
+  @ApiOperation({ summary: 'Get details of a specific wallet request' })
+  @ApiParam({ name: 'id', description: 'Wallet request UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Wallet request details.',
+  })
+  async getWalletRequestById(
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+  ) {
+    const { userId, role } = this.extractUser(user);
+    const request = await this.walletService.getWalletRequestById(
+      id,
+      userId,
+      role,
+    );
+    return {
+      success: true,
+      data: request,
+    };
+  }
+
+  // ─── 7. GET /transactions (Transaction history) ────────────────────────────
 
   @Get('transactions')
   @ApiOperation({ summary: 'Get paginated transaction history' })
@@ -145,6 +242,8 @@ export class WalletController {
             orderId: 'ord-uuid',
             type: 'escrow',
             amount: 5000.0,
+            transactionId: null,
+            status: 'completed',
             note: 'Escrow hold for order #ord-uuid',
             createdAt: '2026-11-20T10:00:00Z',
           },
@@ -171,7 +270,7 @@ export class WalletController {
     };
   }
 
-  // ─── 5. GET /escrow (Active escrow locks for buyer) ─────────────────────────
+  // ─── 8. GET /escrow (Active escrow locks for buyer) ─────────────────────────
 
   @Get('escrow')
   @ApiOperation({ summary: 'List active escrow locks for authenticated user' })
@@ -203,7 +302,7 @@ export class WalletController {
     };
   }
 
-  // ─── 6. GET /escrow/:orderId (Escrow details for specific order) ───────────
+  // ─── 9. GET /escrow/:orderId (Escrow details for specific order) ───────────
 
   @Get('escrow/:orderId')
   @ApiOperation({
