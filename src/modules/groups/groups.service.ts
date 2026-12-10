@@ -25,6 +25,7 @@ export interface FormattedBuyingGroup {
   id: string;
   name: string;
   productName: string;
+  groupImage: string | null;
   category: string;
   targetQuantity: number;
   filledQuantity: number;
@@ -103,6 +104,7 @@ export class GroupsService {
       id: raw.id,
       name: raw.name,
       productName: raw.product_name,
+      groupImage: raw.group_image ?? null,
       category: raw.category,
       targetQuantity: target,
       filledQuantity: filled,
@@ -200,6 +202,11 @@ export class GroupsService {
     const initialContribution = Number(
       dto.initialContribution ?? dto.initial_contribution ?? 0,
     );
+    const rawGroupImage = dto.groupImage ?? dto.group_image;
+    const groupImage =
+      rawGroupImage && rawGroupImage.trim() !== ''
+        ? rawGroupImage.trim()
+        : null;
 
     if (
       !name ||
@@ -237,6 +244,7 @@ export class GroupsService {
       .insert({
         name,
         product_name: productName,
+        group_image: groupImage,
         category,
         target_quantity: targetQuantity,
         filled_quantity: initialContribution,
@@ -975,6 +983,15 @@ export class GroupsService {
 
     if (dto.status !== undefined) {
       updatePayload.status = dto.status;
+    }
+
+    const hasGroupImage =
+      dto.groupImage !== undefined || dto.group_image !== undefined;
+    if (hasGroupImage) {
+      const groupImage =
+        dto.groupImage !== undefined ? dto.groupImage : dto.group_image;
+      updatePayload.group_image =
+        !groupImage || groupImage.trim() === '' ? null : groupImage.trim();
     }
 
     if (Object.keys(updatePayload).length === 0) {

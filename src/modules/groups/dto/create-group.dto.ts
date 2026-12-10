@@ -5,6 +5,8 @@ import {
   IsPositive,
   IsOptional,
   IsDateString,
+  IsUrl,
+  ValidateIf,
   MaxLength,
   Min,
 } from 'class-validator';
@@ -140,4 +142,24 @@ export class CreateGroupDto {
   @IsNumber()
   @IsPositive()
   initial_contribution?: number;
+
+  @ApiPropertyOptional({
+    description: 'Public URL for the buying group avatar / image',
+    example: 'https://cdn.example.com/groups/potato-group.jpg',
+  })
+  @IsOptional()
+  @ValidateIf((o: CreateGroupDto) => !!o.groupImage)
+  @IsString()
+  @IsUrl()
+  groupImage?: string;
+
+  @ApiPropertyOptional({
+    description: 'Alias for groupImage (snake_case)',
+    example: 'https://cdn.example.com/groups/potato-group.jpg',
+  })
+  @IsOptional()
+  @ValidateIf((o: CreateGroupDto) => !!o.group_image)
+  @IsString()
+  @IsUrl()
+  group_image?: string;
 }

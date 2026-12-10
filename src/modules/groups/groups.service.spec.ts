@@ -184,11 +184,71 @@ describe('GroupsService', () => {
       const result = await service.create('user-1', dto);
 
       expect(result.id).toBe('grp-1');
+      expect(result.groupImage).toBeNull();
       expect(result.targetQuantity).toBe(1000);
       expect(result.filledQuantity).toBe(200);
       expect(result.remainingQuantity).toBe(800);
       expect(result.progressPercentage).toBe(20);
       expect(result.members).toHaveLength(1);
+    });
+
+    it('should create group with groupImage (group avatar URL)', async () => {
+      const futureDate = new Date(Date.now() + 10000000).toISOString();
+      const avatarUrl = 'https://cdn.example.com/groups/potato-avatar.jpg';
+      const dto: CreateGroupDto = {
+        name: 'Potato Bulk',
+        productName: 'Potato',
+        groupImage: avatarUrl,
+        category: 'vegetables',
+        targetQuantity: 1000,
+        pricePerKg: 25,
+        deliveryLocation: 'Dhaka',
+        expiryDate: futureDate,
+      };
+
+      const insertMock = jest.fn().mockReturnThis();
+      const mockGroup = {
+        id: 'grp-2',
+        name: 'Potato Bulk',
+        product_name: 'Potato',
+        group_image: avatarUrl,
+        category: 'vegetables',
+        target_quantity: 1000,
+        filled_quantity: 0,
+        price_per_kg: 25,
+        delivery_location: 'Dhaka',
+        created_by: 'user-1',
+        expiry_date: futureDate,
+        status: 'open',
+        created_at: new Date().toISOString(),
+      };
+
+      clientMock.from.mockImplementation((table: string) => {
+        if (table === 'buying_groups') {
+          return {
+            insert: insertMock,
+            select: jest.fn().mockReturnThis(),
+            single: jest
+              .fn()
+              .mockResolvedValue({ data: mockGroup, error: null }),
+          };
+        }
+        if (table === 'group_members') {
+          return {
+            insert: jest.fn().mockReturnThis(),
+            select: jest.fn().mockReturnThis(),
+            single: jest.fn().mockResolvedValue({ data: null, error: null }),
+          };
+        }
+        return {};
+      });
+
+      const result = await service.create('user-1', dto);
+
+      expect(insertMock).toHaveBeenCalledWith(
+        expect.objectContaining({ group_image: avatarUrl }),
+      );
+      expect(result.groupImage).toBe(avatarUrl);
     });
   });
 
@@ -760,6 +820,64 @@ describe('GroupsService', () => {
 
       expect(result.name).toBe('Updated Name');
       expect(result.pricePerKg).toBe(30);
+    });
+
+    it('should update and clear groupImage on buying group', async () => {
+      const avatarUrl = 'https://cdn.example.com/groups/new-avatar.png';
+      const existingGroup = {
+        id: 'grp-1',
+        name: 'Potato Bulk',
+        product_name: 'Potato',
+        group_image: null,
+        category: 'vegetables',
+        target_quantity: 1000,
+        filled_quantity: 200,
+        price_per_kg: 25,
+        delivery_location: 'Dhaka',
+        created_by: 'creator-1',
+        expiry_date: new Date(Date.now() + 10000000).toISOString(),
+        status: 'open',
+        created_at: new Date().toISOString(),
+      };
+      const updatedWithImage = {
+        ...existingGroup,
+        group_image: avatarUrl,
+      };
+      const clearedImage = {
+        ...existingGroup,
+        group_image: null,
+      };
+
+      const updateMock = jest.fn().mockReturnThis();
+      const singleMock = jest
+        .fn()
+        .mockResolvedValueOnce({ data: existingGroup, error: null })
+        .mockResolvedValueOnce({ data: updatedWithImage, error: null })
+        .mockResolvedValueOnce({ data: updatedWithImage, error: null })
+        .mockResolvedValueOnce({ data: clearedImage, error: null });
+
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        update: updateMock,
+        eq: jest.fn().mockReturnThis(),
+        single: singleMock,
+      });
+
+      const updated = await service.update('grp-1', 'creator-1', {
+        groupImage: avatarUrl,
+      });
+      expect(updateMock).toHaveBeenCalledWith(
+        expect.objectContaining({ group_image: avatarUrl }),
+      );
+      expect(updated.groupImage).toBe(avatarUrl);
+
+      const cleared = await service.update('grp-1', 'creator-1', {
+        groupImage: null,
+      });
+      expect(updateMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ group_image: null }),
+      );
+      expect(cleared.groupImage).toBeNull();
     });
   });
 

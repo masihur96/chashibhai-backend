@@ -5,6 +5,8 @@ import {
   IsPositive,
   IsOptional,
   IsDateString,
+  IsUrl,
+  ValidateIf,
   MaxLength,
   Min,
   IsIn,
@@ -137,4 +139,24 @@ export class UpdateGroupDto {
   @IsString()
   @IsIn(['open', 'active', 'fulfilled', 'cancelled'])
   status?: string;
+
+  @ApiPropertyOptional({
+    description: 'Public URL for the buying group avatar / image',
+    example: 'https://cdn.example.com/groups/potato-group.jpg',
+  })
+  @IsOptional()
+  @ValidateIf((o: UpdateGroupDto) => !!o.groupImage)
+  @IsString()
+  @IsUrl()
+  groupImage?: string | null;
+
+  @ApiPropertyOptional({
+    description: 'Alias for groupImage (snake_case)',
+    example: 'https://cdn.example.com/groups/potato-group.jpg',
+  })
+  @IsOptional()
+  @ValidateIf((o: UpdateGroupDto) => !!o.group_image)
+  @IsString()
+  @IsUrl()
+  group_image?: string | null;
 }
