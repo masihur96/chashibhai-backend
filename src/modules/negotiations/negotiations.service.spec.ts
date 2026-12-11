@@ -193,6 +193,148 @@ describe('NegotiationsService', () => {
     });
   });
 
+  describe('findByProduct', () => {
+    const mockNegotiationsList = [
+      {
+        id: 'neg-1',
+        product_id: 'prod-1',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        status: 'pending',
+        created_at: '2026-12-10T10:00:00Z',
+        negotiation_offers: [],
+      },
+      {
+        id: 'neg-2',
+        product_id: 'prod-1',
+        buyer_id: 'buyer-2',
+        farmer_id: 'farmer-1',
+        status: 'countered',
+        created_at: '2026-12-10T11:00:00Z',
+        negotiation_offers: [],
+      },
+    ];
+
+    it('should return all negotiations for a product when called by the product owner (farmer)', async () => {
+      const fromMock = jest.fn();
+      const eqMock = jest.fn();
+      const orderMock = jest
+        .fn()
+        .mockResolvedValue({ data: mockNegotiationsList, error: null });
+
+      eqMock.mockReturnValue({
+        eq: eqMock,
+        order: orderMock,
+      });
+
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({
+          data: { id: 'prod-1', farmer_id: 'farmer-1' },
+          error: null,
+        }),
+      });
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: eqMock,
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.findByProduct('prod-1', 'farmer-1', 'farmer');
+
+      expect(result).toHaveLength(2);
+      expect(eqMock).toHaveBeenCalledTimes(1);
+      expect(eqMock).toHaveBeenCalledWith('product_id', 'prod-1');
+    });
+
+    it('should filter by buyer_id when called by a buyer (non-owner)', async () => {
+      const fromMock = jest.fn();
+      const eqMock = jest.fn();
+      const orderMock = jest
+        .fn()
+        .mockResolvedValue({ data: [mockNegotiationsList[0]], error: null });
+
+      eqMock.mockReturnValue({
+        eq: eqMock,
+        order: orderMock,
+      });
+
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({
+          data: { id: 'prod-1', farmer_id: 'farmer-1' },
+          error: null,
+        }),
+      });
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: eqMock,
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.findByProduct('prod-1', 'buyer-1', 'buyer');
+
+      expect(result).toHaveLength(1);
+      expect(result[0].id).toBe('neg-1');
+      expect(eqMock).toHaveBeenNthCalledWith(1, 'product_id', 'prod-1');
+      expect(eqMock).toHaveBeenNthCalledWith(2, 'buyer_id', 'buyer-1');
+    });
+
+    it('should return all negotiations for a product when called by an ADMIN', async () => {
+      const fromMock = jest.fn();
+      const eqMock = jest.fn();
+      const orderMock = jest
+        .fn()
+        .mockResolvedValue({ data: mockNegotiationsList, error: null });
+
+      eqMock.mockReturnValue({
+        eq: eqMock,
+        order: orderMock,
+      });
+
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({
+          data: { id: 'prod-1', farmer_id: 'farmer-1' },
+          error: null,
+        }),
+      });
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: eqMock,
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.findByProduct('prod-1', 'admin-1', 'ADMIN');
+
+      expect(result).toHaveLength(2);
+      expect(eqMock).toHaveBeenCalledTimes(1);
+      expect(eqMock).toHaveBeenCalledWith('product_id', 'prod-1');
+    });
+
+    it('should throw NotFoundException when product does not exist', async () => {
+      supabaseMock.getAdminClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest
+            .fn()
+            .mockResolvedValue({ data: null, error: { message: 'Not found' } }),
+        }),
+      });
+
+      await expect(
+        service.findByProduct('missing-prod', 'farmer-1', 'farmer'),
+      ).rejects.toThrow(NotFoundException);
+    });
+  });
+
   describe('findOne', () => {
     it('should return negotiation details if caller is participant', async () => {
       const mockNegotiation = {

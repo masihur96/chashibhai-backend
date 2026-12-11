@@ -302,6 +302,56 @@ export class NegotiationsService {
     return (data || []).map((row) => this.formatNegotiation(row));
   }
 
+  // ─── 2b. List Negotiations by Product ID ────────────────────────────────────
+
+  async findByProduct(
+    productId: string,
+    userId: string,
+    userRole?: string,
+  ): Promise<FormattedNegotiation[]> {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: product, error: prodError } = await client
+      .from('products')
+      .select('id, farmer_id')
+      .eq('id', productId)
+      .single();
+
+    if (prodError || !product) {
+      throw new NotFoundException(`Product with ID "${productId}" not found`);
+    }
+
+    const isOwnerOrAdmin =
+      product.farmer_id === userId || userRole?.toUpperCase() === 'ADMIN';
+
+    let query = client
+      .from('negotiations')
+      .select(
+        '*, products(*), negotiation_offers(*), buyer:buyer_id(id, name, phone, avatar_url), farmer:farmer_id(id, name, phone, avatar_url)',
+      )
+      .eq('product_id', productId);
+
+    if (!isOwnerOrAdmin) {
+      query = query.eq('buyer_id', userId);
+    }
+
+    const { data, error } = await query.order('created_at', {
+      ascending: false,
+    });
+
+    if (error) {
+      this.logger.error(
+        `Failed to list negotiations for product ${productId}`,
+        error,
+      );
+      throw new InternalServerErrorException(
+        'Failed to retrieve negotiations for this product',
+      );
+    }
+
+    return (data || []).map((row) => this.formatNegotiation(row));
+  }
+
   // ─── 3. Get Negotiation Details + Offers (Participant Only) ──────────────────
 
   async findOne(

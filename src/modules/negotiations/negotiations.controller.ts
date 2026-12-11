@@ -90,6 +90,34 @@ export class NegotiationsController {
     };
   }
 
+  // ─── 2b. GET /product/:productId (List Negotiations by Product ID) ─────────
+
+  @Get('product/:productId')
+  @ApiOperation({
+    summary:
+      'List all negotiations for a product by product ID (Product owner/Admin sees all; buyers see their own)',
+  })
+  @ApiParam({ name: 'productId', description: 'Product UUID' })
+  @ApiResponse({
+    status: 200,
+    description: 'List of negotiations for the product returned successfully.',
+  })
+  async findByProduct(
+    @Param('productId') productId: string,
+    @CurrentUser() user: any,
+  ) {
+    const { userId, role } = this.extractUser(user);
+    const negotiations = await this.negotiationsService.findByProduct(
+      productId,
+      userId,
+      role,
+    );
+    return {
+      success: true,
+      data: negotiations,
+    };
+  }
+
   // ─── 3. GET /:id (Get Details + Offers, Participant Only) ─────────────────
 
   @Get(':id')

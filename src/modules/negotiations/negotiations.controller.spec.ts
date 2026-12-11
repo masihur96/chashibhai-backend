@@ -13,6 +13,7 @@ describe('NegotiationsController', () => {
     negotiationsService = {
       initiate: jest.fn(),
       findMyNegotiations: jest.fn(),
+      findByProduct: jest.fn(),
       findOne: jest.fn(),
       createOffer: jest.fn(),
       acceptNegotiation: jest.fn(),
@@ -86,6 +87,30 @@ describe('NegotiationsController', () => {
       });
       expect(negotiationsService.findMyNegotiations).toHaveBeenCalledWith(
         'user-1',
+      );
+    });
+  });
+
+  describe('GET /product/:productId', () => {
+    it('should return negotiations for a product', async () => {
+      const mockList = [{ id: 'neg-1', productId: 'prod-1' }];
+      (negotiationsService.findByProduct as jest.Mock).mockResolvedValue(
+        mockList,
+      );
+
+      const result = await controller.findByProduct('prod-1', {
+        sub: 'farmer-1',
+        role: 'farmer',
+      });
+
+      expect(result).toEqual({
+        success: true,
+        data: mockList,
+      });
+      expect(negotiationsService.findByProduct).toHaveBeenCalledWith(
+        'prod-1',
+        'farmer-1',
+        'farmer',
       );
     });
   });
