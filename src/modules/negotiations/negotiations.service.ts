@@ -12,6 +12,12 @@ import { NegotiationsGateway } from './negotiations.gateway';
 import { CreateNegotiationDto } from './dto/create-negotiation.dto';
 import { CreateOfferDto } from './dto/create-offer.dto';
 
+export interface FormattedOfferSender {
+  id: string;
+  name: string | null;
+  avatarUrl: string | null;
+}
+
 export interface FormattedNegotiation {
   id: string;
   productId: string | null;
@@ -24,6 +30,9 @@ export interface FormattedNegotiation {
     id: string;
     amount: number;
     senderId: string;
+    senderName: string | null;
+    senderAvatar: string | null;
+    sender?: FormattedOfferSender;
     note?: string | null;
     createdAt: string;
   } | null;
@@ -31,6 +40,9 @@ export interface FormattedNegotiation {
     id: string;
     negotiationId: string;
     senderId: string;
+    senderName: string | null;
+    senderAvatar: string | null;
+    sender?: FormattedOfferSender;
     amount: number;
     note?: string | null;
     createdAt: string;
@@ -50,6 +62,34 @@ export class NegotiationsService {
     private readonly negotiationsGateway: NegotiationsGateway,
   ) {}
 
+  private resolveOfferSender(
+    offer: any,
+    raw?: any,
+  ): FormattedOfferSender | null {
+    if (offer?.sender) {
+      return {
+        id: offer.sender.id ?? offer.sender_id,
+        name: offer.sender.name ?? null,
+        avatarUrl: offer.sender.avatar_url ?? null,
+      };
+    }
+    if (raw?.buyer && offer?.sender_id === raw.buyer_id) {
+      return {
+        id: raw.buyer.id ?? raw.buyer_id,
+        name: raw.buyer.name ?? null,
+        avatarUrl: raw.buyer.avatar_url ?? null,
+      };
+    }
+    if (raw?.farmer && offer?.sender_id === raw.farmer_id) {
+      return {
+        id: raw.farmer.id ?? raw.farmer_id,
+        name: raw.farmer.name ?? null,
+        avatarUrl: raw.farmer.avatar_url ?? null,
+      };
+    }
+    return null;
+  }
+
   /**
    * Helper to format a negotiation record
    */
@@ -63,6 +103,7 @@ export class NegotiationsService {
 
     const latest =
       rawOffers.length > 0 ? rawOffers[rawOffers.length - 1] : null;
+    const latestSender = latest ? this.resolveOfferSender(latest, raw) : null;
 
     return {
       id: raw.id,
@@ -77,18 +118,27 @@ export class NegotiationsService {
             id: latest.id,
             amount: Number(latest.amount),
             senderId: latest.sender_id,
+            senderName: latestSender?.name ?? null,
+            senderAvatar: latestSender?.avatarUrl ?? null,
+            sender: latestSender ?? undefined,
             note: latest.note ?? null,
             createdAt: latest.created_at,
           }
         : null,
-      offers: rawOffers.map((o) => ({
-        id: o.id,
-        negotiationId: o.negotiation_id,
-        senderId: o.sender_id,
-        amount: Number(o.amount),
-        note: o.note ?? null,
-        createdAt: o.created_at,
-      })),
+      offers: rawOffers.map((o) => {
+        const sender = this.resolveOfferSender(o, raw);
+        return {
+          id: o.id,
+          negotiationId: o.negotiation_id,
+          senderId: o.sender_id,
+          senderName: sender?.name ?? null,
+          senderAvatar: sender?.avatarUrl ?? null,
+          sender: sender ?? undefined,
+          amount: Number(o.amount),
+          note: o.note ?? null,
+          createdAt: o.created_at,
+        };
+      }),
       product: raw.products
         ? {
             id: raw.products.id,
@@ -210,7 +260,9 @@ export class NegotiationsService {
     // Check for existing open negotiation
     const { data: existing } = await client
       .from('negotiations')
-      .select('*, negotiation_offers(*)')
+      .select(
+        '*, products(*), negotiation_offers(*, sender:sender_id(id, name, avatar_url)), buyer:buyer_id(id, name, phone, avatar_url), farmer:farmer_id(id, name, phone, avatar_url)',
+      )
       .eq('buyer_id', buyerId)
       .eq('farmer_id', farmerId)
       .in('status', ['pending', 'countered'])
@@ -254,7 +306,7 @@ export class NegotiationsService {
           amount: initialAmount,
           note: dto.note ?? null,
         })
-        .select()
+        .select('*, sender:sender_id(id, name, avatar_url)')
         .single();
 
       if (!offerError && offer) {
@@ -287,7 +339,7 @@ export class NegotiationsService {
     const { data, error } = await client
       .from('negotiations')
       .select(
-        '*, products(*), negotiation_offers(*), buyer:buyer_id(id, name, phone, avatar_url), farmer:farmer_id(id, name, phone, avatar_url)',
+        '*, products(*), negotiation_offers(*, sender:sender_id(id, name, avatar_url)), buyer:buyer_id(id, name, phone, avatar_url), farmer:farmer_id(id, name, phone, avatar_url)',
       )
       .or(`buyer_id.eq.${userId},farmer_id.eq.${userId}`)
       .order('created_at', { ascending: false });
@@ -327,7 +379,7 @@ export class NegotiationsService {
     let query = client
       .from('negotiations')
       .select(
-        '*, products(*), negotiation_offers(*), buyer:buyer_id(id, name, phone, avatar_url), farmer:farmer_id(id, name, phone, avatar_url)',
+        '*, products(*), negotiation_offers(*, sender:sender_id(id, name, avatar_url)), buyer:buyer_id(id, name, phone, avatar_url), farmer:farmer_id(id, name, phone, avatar_url)',
       )
       .eq('product_id', productId);
 
@@ -364,7 +416,7 @@ export class NegotiationsService {
     const { data, error } = await client
       .from('negotiations')
       .select(
-        '*, products(*), negotiation_offers(*), buyer:buyer_id(id, name, phone, avatar_url, rating), farmer:farmer_id(id, name, phone, avatar_url, rating)',
+        '*, products(*), negotiation_offers(*, sender:sender_id(id, name, avatar_url)), buyer:buyer_id(id, name, phone, avatar_url, rating), farmer:farmer_id(id, name, phone, avatar_url, rating)',
       )
       .eq('id', negotiationId)
       .single();
@@ -445,7 +497,7 @@ export class NegotiationsService {
         amount: dto.amount,
         note: dto.note ?? null,
       })
-      .select()
+      .select('*, sender:sender_id(id, name, avatar_url)')
       .single();
 
     if (offerError || !offer) {
@@ -472,12 +524,17 @@ export class NegotiationsService {
       timestamp: offer.created_at,
     });
 
+    const sender = this.resolveOfferSender(offer);
+
     return {
       success: true,
       data: {
         id: offer.id,
         negotiationId: offer.negotiation_id,
         senderId: offer.sender_id,
+        senderName: sender?.name ?? null,
+        senderAvatar: sender?.avatarUrl ?? null,
+        sender: sender ?? undefined,
         recipientId,
         amount: Number(offer.amount),
         note: offer.note ?? null,

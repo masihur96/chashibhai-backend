@@ -191,6 +191,93 @@ describe('NegotiationsService', () => {
       expect(result.length).toBe(1);
       expect(result[0].id).toBe('neg-1');
     });
+
+    it('should include sender name and avatar on offers and latestOffer', async () => {
+      const mockList = [
+        {
+          id: 'neg-1',
+          product_id: 'prod-1',
+          buyer_id: 'buyer-1',
+          farmer_id: 'farmer-1',
+          status: 'countered',
+          created_at: '2026-12-11T05:30:00Z',
+          buyer: {
+            id: 'buyer-1',
+            name: 'Rafiq Buyer',
+            avatar_url: 'https://cdn.example.com/buyer.jpg',
+          },
+          farmer: {
+            id: 'farmer-1',
+            name: 'Karim Farmer',
+            avatar_url: 'https://cdn.example.com/farmer.jpg',
+          },
+          negotiation_offers: [
+            {
+              id: 'off-1',
+              negotiation_id: 'neg-1',
+              sender_id: 'buyer-1',
+              amount: 30,
+              note: 'Anaya',
+              created_at: '2026-12-11T05:37:20.274046+00:00',
+              sender: {
+                id: 'buyer-1',
+                name: 'Rafiq Buyer',
+                avatar_url: 'https://cdn.example.com/buyer.jpg',
+              },
+            },
+            {
+              id: 'off-2',
+              negotiation_id: 'neg-1',
+              sender_id: 'farmer-1',
+              amount: 35,
+              note: 'Counter',
+              created_at: '2026-12-11T05:40:00.000000+00:00',
+            },
+          ],
+        },
+      ];
+
+      supabaseMock.getAdminClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          or: jest.fn().mockReturnThis(),
+          order: jest.fn().mockResolvedValue({ data: mockList, error: null }),
+        }),
+      });
+
+      const result = await service.findMyNegotiations('buyer-1');
+
+      expect(result[0].offers).toHaveLength(2);
+      expect(result[0].offers?.[0]).toMatchObject({
+        id: 'off-1',
+        senderId: 'buyer-1',
+        senderName: 'Rafiq Buyer',
+        senderAvatar: 'https://cdn.example.com/buyer.jpg',
+        sender: {
+          id: 'buyer-1',
+          name: 'Rafiq Buyer',
+          avatarUrl: 'https://cdn.example.com/buyer.jpg',
+        },
+      });
+      // Fallback to farmer profile when offer.sender is absent
+      expect(result[0].offers?.[1]).toMatchObject({
+        id: 'off-2',
+        senderId: 'farmer-1',
+        senderName: 'Karim Farmer',
+        senderAvatar: 'https://cdn.example.com/farmer.jpg',
+        sender: {
+          id: 'farmer-1',
+          name: 'Karim Farmer',
+          avatarUrl: 'https://cdn.example.com/farmer.jpg',
+        },
+      });
+      expect(result[0].latestOffer).toMatchObject({
+        id: 'off-2',
+        senderId: 'farmer-1',
+        senderName: 'Karim Farmer',
+        senderAvatar: 'https://cdn.example.com/farmer.jpg',
+      });
+    });
   });
 
   describe('findByProduct', () => {
