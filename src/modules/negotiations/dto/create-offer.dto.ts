@@ -21,6 +21,17 @@ export class CreateOfferDto {
   amount!: number;
 
   @ApiPropertyOptional({
+    description:
+      'Optional requested product quantity for this offer/counter-offer',
+    example: 10,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @IsPositive()
+  quantity?: number;
+
+  @ApiPropertyOptional({
     description: 'Optional note or remark with counter-offer',
     example: 'Best price I can do is 44.50 BDT.',
   })

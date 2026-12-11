@@ -106,6 +106,7 @@ model Negotiation {
   demand_id  String?  @db.Uuid
   buyer_id   String   @db.Uuid
   farmer_id  String   @db.Uuid
+  quantity   Decimal? @db.Decimal(10, 2)
   status     String?  @default("pending") // 'pending', 'accepted', 'rejected', 'countered'
   created_at DateTime @default(now()) @db.Timestamptz
 
@@ -117,6 +118,7 @@ model NegotiationOffer {
   negotiation_id String   @db.Uuid
   sender_id      String   @db.Uuid
   amount         Decimal  @db.Decimal(10, 2)
+  quantity       Decimal? @db.Decimal(10, 2)
   note           String?
   created_at     DateTime @default(now()) @db.Timestamptz
 
@@ -153,17 +155,18 @@ model DemandOffer {
 
 // ১১. Order Model (Module 7 — Orders)
 model Order {
-  id          String   @id @default(uuid()) @db.Uuid
-  supply_id   String?  @db.Uuid
-  demand_id   String?  @db.Uuid
-  buyer_id    String   @db.Uuid
-  farmer_id   String   @db.Uuid
-  final_price Decimal  @db.Decimal(10, 2)
-  quantity    Decimal  @db.Decimal(10, 2)
-  commission  Decimal  @db.Decimal(10, 2)
-  status      String?  @default("pending") // 'pending', 'dispatched', 'delivered', 'cancelled'
-  created_at  DateTime @default(now()) @db.Timestamptz
-  updated_at  DateTime @default(now()) @updatedAt @db.Timestamptz
+  id             String   @id @default(uuid()) @db.Uuid
+  supply_id      String?  @db.Uuid
+  demand_id      String?  @db.Uuid
+  negotiation_id String?  @db.Uuid
+  buyer_id       String   @db.Uuid
+  farmer_id      String   @db.Uuid
+  final_price    Decimal  @db.Decimal(10, 2)
+  quantity       Decimal  @db.Decimal(10, 2)
+  commission     Decimal  @db.Decimal(10, 2)
+  status         String?  @default("pending") // 'pending', 'dispatched', 'delivered', 'cancelled'
+  created_at     DateTime @default(now()) @db.Timestamptz
+  updated_at     DateTime @default(now()) @updatedAt @db.Timestamptz
 
   @@map("orders")
 }

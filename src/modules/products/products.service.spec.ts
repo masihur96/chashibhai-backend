@@ -489,4 +489,196 @@ describe('ProductsService', () => {
       );
     });
   });
+
+  describe('deductQuantity', () => {
+    it('should deduct requested quantity from active product and keep active if > 0', async () => {
+      const existing = {
+        id: 'prod-1',
+        farmer_id: 'farmer-1',
+        product_name: 'Boro Rice',
+        quantity: 300,
+        unit: 'KG',
+        minimum_price: 45,
+        trade_type: 'negotiation',
+        category: 'rice',
+        status: 'active',
+        start_time: '2026-11-20T08:00:00Z',
+        end_time: '2026-12-25T20:00:00Z',
+      };
+      const updated = { ...existing, quantity: 290, status: 'active' };
+
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: existing, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: updated, error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.deductQuantity('prod-1', 10);
+
+      expect(result.quantity).toBe(290);
+      expect(result.status).toBe('active');
+    });
+
+    it('should mark product as sold when remaining quantity reaches 0', async () => {
+      const existing = {
+        id: 'prod-1',
+        farmer_id: 'farmer-1',
+        product_name: 'Boro Rice',
+        quantity: 10,
+        unit: 'KG',
+        minimum_price: 45,
+        trade_type: 'negotiation',
+        category: 'rice',
+        status: 'active',
+      };
+      const updated = { ...existing, quantity: 0, status: 'sold' };
+
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: existing, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: updated, error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.deductQuantity('prod-1', 10);
+
+      expect(result.quantity).toBe(0);
+      expect(result.status).toBe('sold');
+    });
+
+    it('should throw BadRequestException if requested quantity exceeds available quantity', async () => {
+      const existing = {
+        id: 'prod-1',
+        quantity: 5,
+        unit: 'KG',
+        status: 'active',
+      };
+
+      supabaseMock.getAdminClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest.fn().mockResolvedValue({ data: existing, error: null }),
+        }),
+      });
+
+      await expect(service.deductQuantity('prod-1', 10)).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('should throw BadRequestException if product is not active', async () => {
+      const existing = {
+        id: 'prod-1',
+        quantity: 100,
+        status: 'sold',
+      };
+
+      supabaseMock.getAdminClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest.fn().mockResolvedValue({ data: existing, error: null }),
+        }),
+      });
+
+      await expect(service.deductQuantity('prod-1', 10)).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+  });
+
+  describe('restoreQuantity', () => {
+    it('should add quantity back and reactivate a sold product if not expired', async () => {
+      const existing = {
+        id: 'prod-1',
+        farmer_id: 'farmer-1',
+        product_name: 'Boro Rice',
+        quantity: 0,
+        unit: 'KG',
+        minimum_price: 45,
+        trade_type: 'negotiation',
+        category: 'rice',
+        status: 'sold',
+        end_time: new Date(Date.now() + 86400000).toISOString(),
+      };
+      const updated = { ...existing, quantity: 10, status: 'active' };
+
+      const updateMock = jest.fn().mockReturnThis();
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: existing, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: updateMock,
+        eq: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: updated, error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.restoreQuantity('prod-1', 10);
+
+      expect(updateMock).toHaveBeenCalledWith({
+        quantity: 10,
+        status: 'active',
+      });
+      expect(result?.quantity).toBe(10);
+      expect(result?.status).toBe('active');
+    });
+
+    it('should mark restored sold product as expired if end_time is in the past', async () => {
+      const existing = {
+        id: 'prod-1',
+        quantity: 0,
+        status: 'sold',
+        end_time: new Date(Date.now() - 86400000).toISOString(),
+      };
+      const updated = { ...existing, quantity: 10, status: 'expired' };
+
+      const updateMock = jest.fn().mockReturnThis();
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: existing, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: updateMock,
+        eq: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: updated, error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.restoreQuantity('prod-1', 10);
+
+      expect(updateMock).toHaveBeenCalledWith({
+        quantity: 10,
+        status: 'expired',
+      });
+      expect(result?.status).toBe('expired');
+    });
+  });
 });

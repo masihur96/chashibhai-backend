@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { NegotiationsService } from './negotiations.service';
 import { NegotiationsGateway } from './negotiations.gateway';
 import { OrdersService } from '../orders/orders.service';
+import { ProductsService } from '../products/products.service';
 import { SupabaseService } from '../supabase/supabase.service';
 import {
   NotFoundException,
@@ -13,6 +14,7 @@ describe('NegotiationsService', () => {
   let service: NegotiationsService;
   let supabaseMock: any;
   let ordersServiceMock: any;
+  let productsServiceMock: any;
   let negotiationsGatewayMock: any;
 
   beforeEach(async () => {
@@ -22,6 +24,12 @@ describe('NegotiationsService', () => {
 
     ordersServiceMock = {
       create: jest.fn(),
+      cancel: jest.fn(),
+    };
+
+    productsServiceMock = {
+      deductQuantity: jest.fn(),
+      restoreQuantity: jest.fn(),
     };
 
     negotiationsGatewayMock = {
@@ -40,6 +48,10 @@ describe('NegotiationsService', () => {
         {
           provide: OrdersService,
           useValue: ordersServiceMock,
+        },
+        {
+          provide: ProductsService,
+          useValue: productsServiceMock,
         },
         {
           provide: NegotiationsGateway,
@@ -161,6 +173,105 @@ describe('NegotiationsService', () => {
       await expect(
         service.initiate('same-user', 'farmer', { productId: 'prod-1' }),
       ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('should initiate negotiation with requested partial quantity (e.g. 10 kg out of 300 kg)', async () => {
+      const fromMock = jest.fn();
+      const productWith300Kg = {
+        ...validProduct,
+        quantity: 300,
+        unit: 'KG',
+      };
+
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest
+          .fn()
+          .mockResolvedValue({ data: productWith300Kg, error: null }),
+      });
+
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        in: jest.fn().mockReturnThis(),
+        match: jest.fn().mockReturnThis(),
+        maybeSingle: jest.fn().mockResolvedValue({ data: null }),
+      });
+
+      const mockCreated = {
+        id: 'neg-qty-1',
+        product_id: 'prod-1',
+        demand_id: null,
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        quantity: 10,
+        status: 'pending',
+        created_at: new Date().toISOString(),
+      };
+      fromMock.mockReturnValueOnce({
+        insert: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: mockCreated, error: null }),
+      });
+
+      const mockOffer = {
+        id: 'off-qty-1',
+        negotiation_id: 'neg-qty-1',
+        sender_id: 'buyer-1',
+        amount: 45.0,
+        quantity: 10,
+        note: 'Need 10 kg',
+        created_at: new Date().toISOString(),
+      };
+      fromMock.mockReturnValueOnce({
+        insert: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: mockOffer, error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.initiate('buyer-1', 'buyer', {
+        productId: 'prod-1',
+        amount: 45.0,
+        quantity: 10,
+        note: 'Need 10 kg',
+      });
+
+      expect(result.quantity).toBe(10);
+      expect(result.latestOffer?.quantity).toBe(10);
+      expect(negotiationsGatewayMock.emitOfferReceived).toHaveBeenCalledWith({
+        negotiationId: 'neg-qty-1',
+        offerId: 'off-qty-1',
+        senderId: 'buyer-1',
+        recipientId: 'farmer-1',
+        amount: 45.0,
+        quantity: 10,
+        note: 'Need 10 kg',
+        timestamp: mockOffer.created_at,
+      });
+    });
+
+    it('should throw BadRequestException if requested quantity exceeds available product quantity', async () => {
+      supabaseMock.getAdminClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest.fn().mockResolvedValue({
+            data: { ...validProduct, quantity: 5, unit: 'KG' },
+            error: null,
+          }),
+        }),
+      });
+
+      await expect(
+        service.initiate('buyer-1', 'buyer', {
+          productId: 'prod-1',
+          amount: 45.0,
+          quantity: 10,
+        }),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 
@@ -329,7 +440,11 @@ describe('NegotiationsService', () => {
 
       supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
 
-      const result = await service.findByProduct('prod-1', 'farmer-1', 'farmer');
+      const result = await service.findByProduct(
+        'prod-1',
+        'farmer-1',
+        'farmer',
+      );
 
       expect(result).toHaveLength(2);
       expect(eqMock).toHaveBeenCalledTimes(1);
@@ -593,14 +708,138 @@ describe('NegotiationsService', () => {
         finalAmount: 47.0,
       });
     });
+
+    it('should deduct requested quantity from product and create order with quantity & totalAmount', async () => {
+      const mockNegotiation = {
+        id: 'neg-qty',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        product_id: 'prod-1',
+        demand_id: null,
+        quantity: 10,
+        status: 'pending',
+        negotiation_offers: [
+          {
+            id: 'off-1',
+            amount: 45.0,
+            quantity: 10,
+            created_at: '2026-11-20T10:00:00Z',
+          },
+        ],
+      };
+
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest
+          .fn()
+          .mockResolvedValue({ data: mockNegotiation, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockResolvedValue({ error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+      productsServiceMock.deductQuantity.mockResolvedValue({
+        id: 'prod-1',
+        quantity: 290,
+        status: 'active',
+      });
+      ordersServiceMock.create.mockResolvedValue({
+        id: 'order-qty-1',
+        totalAmount: 450.0,
+        quantity: 10,
+        finalPrice: 45.0,
+        status: 'confirmed',
+      });
+
+      const result = await service.acceptNegotiation('neg-qty', 'farmer-1');
+
+      expect(productsServiceMock.deductQuantity).toHaveBeenCalledWith(
+        'prod-1',
+        10,
+      );
+      expect(ordersServiceMock.create).toHaveBeenCalledWith({
+        buyerId: 'buyer-1',
+        farmerId: 'farmer-1',
+        productId: 'prod-1',
+        demandId: null,
+        negotiationId: 'neg-qty',
+        finalPrice: 45.0,
+        quantity: 10,
+        totalAmount: 450.0,
+        status: 'confirmed',
+      });
+      expect(result.data.quantity).toBe(10);
+      expect(result.data.totalAmount).toBe(450.0);
+    });
+
+    it('should restore product quantity if order creation fails after deduction', async () => {
+      const mockNegotiation = {
+        id: 'neg-fail',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        product_id: 'prod-1',
+        demand_id: null,
+        quantity: 10,
+        status: 'pending',
+        negotiation_offers: [
+          {
+            id: 'off-1',
+            amount: 45.0,
+            quantity: 10,
+            created_at: '2026-11-20T10:00:00Z',
+          },
+        ],
+      };
+
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest
+          .fn()
+          .mockResolvedValue({ data: mockNegotiation, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockResolvedValue({ error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockResolvedValue({ error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+      productsServiceMock.deductQuantity.mockResolvedValue({
+        id: 'prod-1',
+        quantity: 290,
+      });
+      ordersServiceMock.create.mockRejectedValue(
+        new Error('Order creation failed'),
+      );
+
+      await expect(
+        service.acceptNegotiation('neg-fail', 'farmer-1'),
+      ).rejects.toThrow('Order creation failed');
+
+      expect(productsServiceMock.restoreQuantity).toHaveBeenCalledWith(
+        'prod-1',
+        10,
+      );
+    });
   });
 
   describe('rejectNegotiation', () => {
-    it('should set status to rejected and emit event', async () => {
+    it('should set status to rejected without changing product quantity for pending negotiation', async () => {
       const mockNegotiation = {
         id: 'neg-1',
         buyer_id: 'buyer-1',
         farmer_id: 'farmer-1',
+        product_id: 'prod-1',
+        quantity: 10,
         status: 'pending',
       };
 
@@ -623,12 +862,146 @@ describe('NegotiationsService', () => {
 
       expect(result.success).toBe(true);
       expect(result.data.status).toBe('rejected');
+      expect(productsServiceMock.restoreQuantity).not.toHaveBeenCalled();
+      expect(ordersServiceMock.cancel).not.toHaveBeenCalled();
       expect(
         negotiationsGatewayMock.emitNegotiationRejected,
       ).toHaveBeenCalledWith({
         negotiationId: 'neg-1',
         rejectedBy: 'farmer-1',
       });
+    });
+
+    it('should cancel linked order and restore product quantity when rejecting an accepted negotiation', async () => {
+      const mockNegotiation = {
+        id: 'neg-acc',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        product_id: 'prod-1',
+        quantity: 10,
+        status: 'accepted',
+      };
+
+      const linkedOrder = {
+        id: 'ord-1',
+        supply_id: 'prod-1',
+        negotiation_id: 'neg-acc',
+        quantity: 10,
+        status: 'confirmed',
+      };
+
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest
+          .fn()
+          .mockResolvedValue({ data: mockNegotiation, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        maybeSingle: jest
+          .fn()
+          .mockResolvedValue({ data: linkedOrder, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockResolvedValue({ error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+      ordersServiceMock.cancel.mockResolvedValue({
+        id: 'ord-1',
+        status: 'cancelled',
+      });
+
+      const result = await service.rejectNegotiation('neg-acc', 'farmer-1');
+
+      expect(ordersServiceMock.cancel).toHaveBeenCalledWith(
+        'ord-1',
+        'farmer-1',
+        undefined,
+      );
+      expect(result.data.status).toBe('rejected');
+      expect(result.data.restoredQuantity).toBe(10);
+    });
+
+    it('should restore product quantity directly when rejecting an accepted negotiation with no linked order', async () => {
+      const mockNegotiation = {
+        id: 'neg-acc-no-order',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        product_id: 'prod-1',
+        quantity: 10,
+        status: 'accepted',
+      };
+
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest
+          .fn()
+          .mockResolvedValue({ data: mockNegotiation, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        maybeSingle: jest.fn().mockResolvedValue({ data: null, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockResolvedValue({ error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.rejectNegotiation(
+        'neg-acc-no-order',
+        'farmer-1',
+      );
+
+      expect(productsServiceMock.restoreQuantity).toHaveBeenCalledWith(
+        'prod-1',
+        10,
+      );
+      expect(result.data.status).toBe('rejected');
+      expect(result.data.restoredQuantity).toBe(10);
+    });
+
+    it('should throw BadRequestException if accepted negotiation order is already delivered', async () => {
+      const mockNegotiation = {
+        id: 'neg-del',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        product_id: 'prod-1',
+        quantity: 10,
+        status: 'accepted',
+      };
+
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest
+          .fn()
+          .mockResolvedValue({ data: mockNegotiation, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        maybeSingle: jest.fn().mockResolvedValue({
+          data: { id: 'ord-1', status: 'delivered' },
+          error: null,
+        }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      await expect(
+        service.rejectNegotiation('neg-del', 'farmer-1'),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 });

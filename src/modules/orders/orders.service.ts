@@ -9,6 +9,7 @@ import {
 import { SupabaseService } from '../supabase/supabase.service';
 import { WalletService } from '../wallet/wallet.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { ProductsService } from '../products/products.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { QueryOrderDto } from './dto/query-order.dto';
 import { InvoiceDto } from './dto/invoice.dto';
@@ -31,6 +32,7 @@ export interface FormattedOrder {
   id: string;
   supplyId: string | null;
   demandId: string | null;
+  negotiationId?: string | null;
   buyerId: string;
   farmerId: string;
   finalPrice: number;
@@ -54,6 +56,7 @@ export class OrdersService {
     private readonly supabaseService: SupabaseService,
     private readonly walletService: WalletService,
     private readonly notificationsService: NotificationsService,
+    private readonly productsService: ProductsService,
     private readonly prisma: PrismaService,
   ) {}
 
@@ -70,6 +73,7 @@ export class OrdersService {
       id: raw.id,
       supplyId: raw.supply_id ?? null,
       demandId: raw.demand_id ?? null,
+      negotiationId: raw.negotiation_id ?? null,
       buyerId: raw.buyer_id,
       farmerId: raw.farmer_id,
       finalPrice,
@@ -139,6 +143,7 @@ export class OrdersService {
     const payload = {
       supply_id: supplyId,
       demand_id: demandId,
+      ...(input.negotiationId ? { negotiation_id: input.negotiationId } : {}),
       buyer_id: input.buyerId,
       farmer_id: input.farmerId,
       final_price: finalPrice,
@@ -457,7 +462,24 @@ export class OrdersService {
     // 2. Refund escrow to buyer via WalletService
     await this.walletService.refundEscrow(orderId);
 
-    // 3. Notify the other party
+    // 3. Restore deducted product quantity (and reactivate 'sold' product if quantity > 0)
+    if (order.supply_id && Number(order.quantity) > 0) {
+      await this.productsService.restoreQuantity(
+        order.supply_id,
+        Number(order.quantity),
+      );
+    }
+
+    // 4. Keep linked negotiation consistent so quantity cannot be double-restored
+    if (order.negotiation_id) {
+      await client
+        .from('negotiations')
+        .update({ status: 'rejected' })
+        .eq('id', order.negotiation_id)
+        .eq('status', 'accepted');
+    }
+
+    // 5. Notify the other party
     const otherPartyId =
       order.buyer_id === userId ? order.farmer_id : order.buyer_id;
 

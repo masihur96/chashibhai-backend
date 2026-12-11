@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { OrdersService } from './orders.service';
 import { WalletService } from '../wallet/wallet.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { ProductsService } from '../products/products.service';
 import { SupabaseService } from '../supabase/supabase.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
@@ -15,6 +16,7 @@ describe('OrdersService', () => {
   let supabaseMock: any;
   let walletServiceMock: any;
   let notificationsServiceMock: any;
+  let productsServiceMock: any;
   let prismaMock: any;
 
   beforeEach(async () => {
@@ -30,6 +32,11 @@ describe('OrdersService', () => {
 
     notificationsServiceMock = {
       sendNotification: jest.fn(),
+    };
+
+    productsServiceMock = {
+      deductQuantity: jest.fn(),
+      restoreQuantity: jest.fn(),
     };
 
     prismaMock = {};
@@ -48,6 +55,10 @@ describe('OrdersService', () => {
         {
           provide: NotificationsService,
           useValue: notificationsServiceMock,
+        },
+        {
+          provide: ProductsService,
+          useValue: productsServiceMock,
         },
         {
           provide: PrismaService,
@@ -403,6 +414,56 @@ describe('OrdersService', () => {
 
       await expect(service.cancel('ord-1', 'buyer-1')).rejects.toThrow(
         BadRequestException,
+      );
+    });
+
+    it('should restore product quantity and mark linked negotiation rejected when cancelling a product order', async () => {
+      const confirmedOrder = {
+        id: 'ord-prod-1',
+        supply_id: 'prod-1',
+        negotiation_id: 'neg-1',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        final_price: 45,
+        quantity: 10,
+        status: 'confirmed',
+      };
+
+      const cancelledOrder = {
+        ...confirmedOrder,
+        status: 'cancelled',
+      };
+
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest
+          .fn()
+          .mockResolvedValue({ data: confirmedOrder, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        single: jest
+          .fn()
+          .mockResolvedValue({ data: cancelledOrder, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.cancel('ord-prod-1', 'farmer-1');
+
+      expect(result.status).toBe('cancelled');
+      expect(walletServiceMock.refundEscrow).toHaveBeenCalledWith('ord-prod-1');
+      expect(productsServiceMock.restoreQuantity).toHaveBeenCalledWith(
+        'prod-1',
+        10,
       );
     });
   });

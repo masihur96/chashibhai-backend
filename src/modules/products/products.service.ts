@@ -594,10 +594,145 @@ export class ProductsService {
    * Upload multiple image files to Supabase Storage and return their public URLs
    */
   async uploadFiles(files: Express.Multer.File[]): Promise<string[]> {
-    return this.supabaseService.uploadFiles(files, 'product-images', 'products');
+    return this.supabaseService.uploadFiles(
+      files,
+      'product-images',
+      'products',
+    );
   }
 
-  // ─── 9. Automatic Expiration Cron Job ───────────────────────────────────────
+  // ─── 9. Quantity Inventory Helpers (Partial Offers & Restoration) ──────────
+
+  private async updateQuantityWithRetry(
+    productId: string,
+    computeNext: (existing: any) => { quantity: number; status: string },
+    missingOk = false,
+  ): Promise<FormattedProduct | null> {
+    const client = this.supabaseService.getAdminClient();
+    const maxAttempts = 3;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const { data: existing, error: findError } = await client
+        .from('products')
+        .select('*')
+        .eq('id', productId)
+        .single();
+
+      if (findError || !existing) {
+        if (missingOk) {
+          this.logger.warn(
+            `Product "${productId}" not found while adjusting quantity`,
+          );
+          return null;
+        }
+        throw new NotFoundException(`Product with ID "${productId}" not found`);
+      }
+
+      const { quantity: nextQty, status: nextStatus } = computeNext(existing);
+
+      const { data: updated, error: updateError } = await client
+        .from('products')
+        .update({
+          quantity: nextQty,
+          status: nextStatus,
+        })
+        .eq('id', productId)
+        .eq('quantity', existing.quantity)
+        .select()
+        .single();
+
+      if (!updateError && updated) {
+        return this.formatProduct(updated)!;
+      }
+
+      if (attempt === maxAttempts) {
+        this.logger.error(
+          `Failed to adjust quantity for product ${productId} after ${maxAttempts} attempts`,
+          updateError,
+        );
+        throw new InternalServerErrorException(
+          updateError?.message ?? 'Failed to update product quantity',
+        );
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Deduct requested quantity from a product listing when a buyer request is accepted.
+   * Marks status as 'sold' when remaining quantity reaches 0.
+   */
+  async deductQuantity(
+    productId: string,
+    quantity: number,
+  ): Promise<FormattedProduct> {
+    const qty = Number(quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new BadRequestException('Quantity must be a positive number');
+    }
+
+    const updated = await this.updateQuantityWithRetry(
+      productId,
+      (existing) => {
+        if (existing.status !== 'active') {
+          throw new BadRequestException(
+            `Product is not active (status: ${existing.status})`,
+          );
+        }
+
+        const currentQty = Number(existing.quantity ?? 0);
+        if (currentQty < qty) {
+          const unit = existing.unit ?? 'KG';
+          throw new BadRequestException(
+            `Insufficient product quantity. Available: ${currentQty} ${unit}, requested: ${qty} ${unit}`,
+          );
+        }
+
+        const nextQty = Number((currentQty - qty).toFixed(2));
+        const nextStatus = nextQty <= 0 ? 'sold' : 'active';
+        return { quantity: nextQty, status: nextStatus };
+      },
+      false,
+    );
+
+    return updated!;
+  }
+
+  /**
+   * Restore quantity back to a product listing when an accepted offer/order is rejected or cancelled.
+   * Reactivates 'sold' listings back to 'active' (unless already past end_time).
+   */
+  async restoreQuantity(
+    productId: string,
+    quantity: number,
+  ): Promise<FormattedProduct | null> {
+    const qty = Number(quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new BadRequestException('Quantity must be a positive number');
+    }
+
+    return this.updateQuantityWithRetry(
+      productId,
+      (existing) => {
+        const currentQty = Number(existing.quantity ?? 0);
+        const nextQty = Number((currentQty + qty).toFixed(2));
+        let nextStatus = existing.status ?? 'active';
+
+        if (nextStatus === 'sold' && nextQty > 0) {
+          const isExpired = existing.end_time
+            ? new Date(existing.end_time) <= new Date()
+            : false;
+          nextStatus = isExpired ? 'expired' : 'active';
+        }
+
+        return { quantity: nextQty, status: nextStatus };
+      },
+      true,
+    );
+  }
+
+  // ─── 10. Automatic Expiration Cron Job ──────────────────────────────────────
 
   /**
    * Cron job running every 5 minutes to automatically mark listings as 'expired'

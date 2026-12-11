@@ -16,6 +16,7 @@ export interface OfferReceivedPayload {
   senderId: string;
   recipientId: string;
   amount: number;
+  quantity?: number;
   note?: string | null;
   timestamp: string;
 }
@@ -25,6 +26,8 @@ export interface NegotiationAcceptedPayload {
   acceptedBy: string;
   orderId: string;
   finalAmount: number;
+  quantity?: number;
+  totalAmount?: number;
 }
 
 export interface NegotiationRejectedPayload {

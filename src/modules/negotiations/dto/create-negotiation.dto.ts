@@ -107,6 +107,16 @@ export class CreateNegotiationDto {
   initial_amount?: number;
 
   @ApiPropertyOptional({
+    description: 'Requested product quantity (e.g. 10 kg out of 300 kg)',
+    example: 10,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @IsPositive()
+  quantity?: number;
+
+  @ApiPropertyOptional({
     description: 'Optional note accompanying the initial offer',
     example: 'Interested in buying in bulk for 42 taka/kg.',
   })

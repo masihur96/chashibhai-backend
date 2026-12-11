@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
 import { OrdersService } from '../orders/orders.service';
+import { ProductsService } from '../products/products.service';
 import { NegotiationsGateway } from './negotiations.gateway';
 import { CreateNegotiationDto } from './dto/create-negotiation.dto';
 import { CreateOfferDto } from './dto/create-offer.dto';
@@ -24,11 +25,13 @@ export interface FormattedNegotiation {
   demandId: string | null;
   buyerId: string;
   farmerId: string;
+  quantity: number | null;
   status: string;
   createdAt: string;
   latestOffer?: {
     id: string;
     amount: number;
+    quantity?: number | null;
     senderId: string;
     senderName: string | null;
     senderAvatar: string | null;
@@ -44,6 +47,7 @@ export interface FormattedNegotiation {
     senderAvatar: string | null;
     sender?: FormattedOfferSender;
     amount: number;
+    quantity?: number | null;
     note?: string | null;
     createdAt: string;
   }>;
@@ -59,6 +63,7 @@ export class NegotiationsService {
   constructor(
     private readonly supabaseService: SupabaseService,
     private readonly ordersService: OrdersService,
+    private readonly productsService: ProductsService,
     private readonly negotiationsGateway: NegotiationsGateway,
   ) {}
 
@@ -105,18 +110,29 @@ export class NegotiationsService {
       rawOffers.length > 0 ? rawOffers[rawOffers.length - 1] : null;
     const latestSender = latest ? this.resolveOfferSender(latest, raw) : null;
 
+    const negotiationQty =
+      raw.quantity !== undefined && raw.quantity !== null
+        ? Number(raw.quantity)
+        : null;
+    const latestOfferQty =
+      latest?.quantity !== undefined && latest?.quantity !== null
+        ? Number(latest.quantity)
+        : negotiationQty;
+
     return {
       id: raw.id,
       productId: raw.product_id ?? null,
       demandId: raw.demand_id ?? null,
       buyerId: raw.buyer_id,
       farmerId: raw.farmer_id,
+      quantity: negotiationQty,
       status: raw.status ?? 'pending',
       createdAt: raw.created_at,
       latestOffer: latest
         ? {
             id: latest.id,
             amount: Number(latest.amount),
+            quantity: latestOfferQty,
             senderId: latest.sender_id,
             senderName: latestSender?.name ?? null,
             senderAvatar: latestSender?.avatarUrl ?? null,
@@ -135,6 +151,10 @@ export class NegotiationsService {
           senderAvatar: sender?.avatarUrl ?? null,
           sender: sender ?? undefined,
           amount: Number(o.amount),
+          quantity:
+            o.quantity !== undefined && o.quantity !== null
+              ? Number(o.quantity)
+              : null,
           note: o.note ?? null,
           createdAt: o.created_at,
         };
@@ -144,6 +164,12 @@ export class NegotiationsService {
             id: raw.products.id,
             productName: raw.products.product_name,
             category: raw.products.category,
+            quantity:
+              raw.products.quantity !== undefined &&
+              raw.products.quantity !== null
+                ? Number(raw.products.quantity)
+                : undefined,
+            unit: raw.products.unit ?? 'KG',
             minimumPrice: Number(raw.products.minimum_price),
             tradeType: raw.products.trade_type,
             imageUrl: raw.products.image_url ?? null,
@@ -179,6 +205,10 @@ export class NegotiationsService {
     const client = this.supabaseService.getAdminClient();
     const productId = dto.productId ?? dto.product_id;
     const demandId = dto.demandId ?? dto.demand_id;
+    const requestedQuantity =
+      dto.quantity !== undefined && dto.quantity !== null
+        ? Number(dto.quantity)
+        : null;
 
     if (!productId && !demandId) {
       throw new BadRequestException(
@@ -224,6 +254,24 @@ export class NegotiationsService {
       if (product.farmer_id === userId) {
         throw new ForbiddenException(
           'Farmers cannot initiate negotiations on their own products',
+        );
+      }
+
+      const availableQty =
+        product.quantity !== undefined && product.quantity !== null
+          ? Number(product.quantity)
+          : null;
+      if (availableQty !== null && availableQty <= 0) {
+        throw new BadRequestException('Product is out of stock');
+      }
+      if (
+        requestedQuantity !== null &&
+        availableQty !== null &&
+        requestedQuantity > availableQty
+      ) {
+        const unit = product.unit ?? 'KG';
+        throw new BadRequestException(
+          `Requested quantity (${requestedQuantity} ${unit}) exceeds available product quantity (${availableQty} ${unit})`,
         );
       }
 
@@ -282,6 +330,7 @@ export class NegotiationsService {
         buyer_id: buyerId,
         farmer_id: farmerId,
         status: 'pending',
+        ...(requestedQuantity !== null ? { quantity: requestedQuantity } : {}),
       })
       .select()
       .single();
@@ -305,6 +354,9 @@ export class NegotiationsService {
           sender_id: userId,
           amount: initialAmount,
           note: dto.note ?? null,
+          ...(requestedQuantity !== null
+            ? { quantity: requestedQuantity }
+            : {}),
         })
         .select('*, sender:sender_id(id, name, avatar_url)')
         .single();
@@ -319,6 +371,9 @@ export class NegotiationsService {
           senderId: userId,
           recipientId,
           amount: Number(offer.amount),
+          ...(requestedQuantity !== null
+            ? { quantity: requestedQuantity }
+            : {}),
           note: offer.note,
           timestamp: offer.created_at,
         });
@@ -488,6 +543,46 @@ export class NegotiationsService {
         ? negotiation.farmer_id
         : negotiation.buyer_id;
 
+    const offerQuantity =
+      dto.quantity !== undefined && dto.quantity !== null
+        ? Number(dto.quantity)
+        : negotiation.quantity !== undefined && negotiation.quantity !== null
+          ? Number(negotiation.quantity)
+          : null;
+
+    if (
+      negotiation.product_id &&
+      dto.quantity !== undefined &&
+      dto.quantity !== null &&
+      offerQuantity !== null
+    ) {
+      const { data: product, error: prodError } = await client
+        .from('products')
+        .select('id, quantity, status, unit')
+        .eq('id', negotiation.product_id)
+        .single();
+
+      if (prodError || !product) {
+        throw new NotFoundException(
+          `Product with ID "${negotiation.product_id}" not found`,
+        );
+      }
+
+      if (product.status !== 'active') {
+        throw new BadRequestException(
+          `Cannot submit an offer on inactive product (status: ${product.status})`,
+        );
+      }
+
+      const availableQty = Number(product.quantity ?? 0);
+      if (offerQuantity > availableQty) {
+        const unit = product.unit ?? 'KG';
+        throw new BadRequestException(
+          `Requested quantity (${offerQuantity} ${unit}) exceeds available product quantity (${availableQty} ${unit})`,
+        );
+      }
+    }
+
     // 1. Create offer
     const { data: offer, error: offerError } = await client
       .from('negotiation_offers')
@@ -496,6 +591,7 @@ export class NegotiationsService {
         sender_id: senderId,
         amount: dto.amount,
         note: dto.note ?? null,
+        ...(offerQuantity !== null ? { quantity: offerQuantity } : {}),
       })
       .select('*, sender:sender_id(id, name, avatar_url)')
       .single();
@@ -510,7 +606,10 @@ export class NegotiationsService {
     // 2. Update negotiation status to 'countered'
     await client
       .from('negotiations')
-      .update({ status: 'countered' })
+      .update({
+        status: 'countered',
+        ...(offerQuantity !== null ? { quantity: offerQuantity } : {}),
+      })
       .eq('id', negotiationId);
 
     // 3. Emit real-time event to the other participant
@@ -520,6 +619,7 @@ export class NegotiationsService {
       senderId,
       recipientId,
       amount: Number(offer.amount),
+      ...(offerQuantity !== null ? { quantity: offerQuantity } : {}),
       note: offer.note,
       timestamp: offer.created_at,
     });
@@ -537,6 +637,10 @@ export class NegotiationsService {
         sender: sender ?? undefined,
         recipientId,
         amount: Number(offer.amount),
+        quantity:
+          offer.quantity !== undefined && offer.quantity !== null
+            ? Number(offer.quantity)
+            : offerQuantity,
         note: offer.note ?? null,
         status: 'countered',
         createdAt: offer.created_at,
@@ -599,34 +703,96 @@ export class NegotiationsService {
 
     const latestOffer = offers[0];
     const finalAmount = Number(latestOffer.amount);
+    const rawQuantity =
+      latestOffer.quantity !== undefined && latestOffer.quantity !== null
+        ? latestOffer.quantity
+        : negotiation.quantity;
+    const requestedQuantity =
+      rawQuantity !== undefined && rawQuantity !== null
+        ? Number(rawQuantity)
+        : null;
 
-    // 1. Update negotiation status to 'accepted'
+    // 1. If tied to a product with a requested quantity, atomically deduct from product quantity
+    let quantityDeducted = false;
+    if (negotiation.product_id && requestedQuantity !== null) {
+      await this.productsService.deductQuantity(
+        negotiation.product_id,
+        requestedQuantity,
+      );
+      quantityDeducted = true;
+    }
+
+    // 2. Update negotiation status to 'accepted'
     const { error: updateError } = await client
       .from('negotiations')
-      .update({ status: 'accepted' })
+      .update({
+        status: 'accepted',
+        ...(requestedQuantity !== null ? { quantity: requestedQuantity } : {}),
+      })
       .eq('id', negotiationId);
 
     if (updateError) {
+      if (quantityDeducted && negotiation.product_id && requestedQuantity) {
+        await this.productsService.restoreQuantity(
+          negotiation.product_id,
+          requestedQuantity,
+        );
+      }
       throw new InternalServerErrorException('Failed to accept negotiation');
     }
 
-    // 2. Automatically call OrdersService.create() with the final agreed amount
-    const order = await this.ordersService.create({
-      buyerId: negotiation.buyer_id,
-      farmerId: negotiation.farmer_id,
-      productId: negotiation.product_id,
-      demandId: negotiation.demand_id,
-      negotiationId: negotiation.id,
-      totalAmount: finalAmount,
-      status: 'confirmed',
-    });
+    // 3. Automatically call OrdersService.create() with the final agreed amount & quantity
+    let order: any;
+    try {
+      if (requestedQuantity !== null) {
+        const totalAmount = Number(
+          (finalAmount * requestedQuantity).toFixed(2),
+        );
+        order = await this.ordersService.create({
+          buyerId: negotiation.buyer_id,
+          farmerId: negotiation.farmer_id,
+          productId: negotiation.product_id,
+          demandId: negotiation.demand_id,
+          negotiationId: negotiation.id,
+          finalPrice: finalAmount,
+          quantity: requestedQuantity,
+          totalAmount,
+          status: 'confirmed',
+        });
+      } else {
+        order = await this.ordersService.create({
+          buyerId: negotiation.buyer_id,
+          farmerId: negotiation.farmer_id,
+          productId: negotiation.product_id,
+          demandId: negotiation.demand_id,
+          negotiationId: negotiation.id,
+          totalAmount: finalAmount,
+          status: 'confirmed',
+        });
+      }
+    } catch (err) {
+      if (quantityDeducted && negotiation.product_id && requestedQuantity) {
+        await this.productsService.restoreQuantity(
+          negotiation.product_id,
+          requestedQuantity,
+        );
+      }
+      await client
+        .from('negotiations')
+        .update({ status: negotiation.status })
+        .eq('id', negotiationId);
+      throw err;
+    }
 
-    // 3. Emit real-time event
+    // 4. Emit real-time event
     this.negotiationsGateway.emitNegotiationAccepted({
       negotiationId,
       acceptedBy: userId,
       orderId: order.id,
       finalAmount,
+      ...(requestedQuantity !== null
+        ? { quantity: requestedQuantity, totalAmount: order.totalAmount }
+        : {}),
     });
 
     return {
@@ -636,6 +802,9 @@ export class NegotiationsService {
         negotiationId,
         status: 'accepted',
         finalAmount,
+        ...(requestedQuantity !== null
+          ? { quantity: requestedQuantity, totalAmount: order.totalAmount }
+          : {}),
         order,
       },
     };
@@ -673,10 +842,44 @@ export class NegotiationsService {
       );
     }
 
+    if (negotiation.status === 'rejected') {
+      throw new BadRequestException('Negotiation is already rejected');
+    }
+
+    let restoredQuantity: number | null = null;
+
     if (negotiation.status === 'accepted') {
-      throw new BadRequestException(
-        'Cannot reject an already accepted negotiation',
-      );
+      const { data: linkedOrder } = await client
+        .from('orders')
+        .select('*')
+        .eq('negotiation_id', negotiationId)
+        .maybeSingle();
+
+      if (linkedOrder) {
+        if (linkedOrder.status === 'delivered') {
+          throw new BadRequestException(
+            'Cannot reject an accepted negotiation after the order has been delivered',
+          );
+        }
+        if (linkedOrder.status !== 'cancelled') {
+          await this.ordersService.cancel(linkedOrder.id, userId, userRole);
+          if (linkedOrder.supply_id && Number(linkedOrder.quantity) > 0) {
+            restoredQuantity = Number(linkedOrder.quantity);
+          }
+        }
+      } else if (
+        negotiation.product_id &&
+        negotiation.quantity !== undefined &&
+        negotiation.quantity !== null &&
+        Number(negotiation.quantity) > 0
+      ) {
+        const qtyToRestore = Number(negotiation.quantity);
+        await this.productsService.restoreQuantity(
+          negotiation.product_id,
+          qtyToRestore,
+        );
+        restoredQuantity = qtyToRestore;
+      }
     }
 
     const { error: updateError } = await client
@@ -699,6 +902,7 @@ export class NegotiationsService {
       data: {
         negotiationId,
         status: 'rejected',
+        ...(restoredQuantity !== null ? { restoredQuantity } : {}),
       },
     };
   }
