@@ -7,6 +7,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  InternalServerErrorException,
 } from '@nestjs/common';
 
 describe('WalletService', () => {
@@ -1060,6 +1061,307 @@ describe('WalletService', () => {
       expect(result.totalAmount).toBe(5000);
       expect(result.commission).toBe(250);
       expect(result.escrowLock?.amount).toBe(5000);
+    });
+  });
+
+  // ─── 10. Admin Wallet & Request Listing ────────────────────────────────────
+
+  describe('adminListWallets', () => {
+    it('should list wallets and attach user profile details without FK join', async () => {
+      const mockWallets = [
+        {
+          id: 'w-1',
+          user_id: 'u-1',
+          balance: 5000,
+          total_deposited: 8000,
+          total_withdrawn: 3000,
+          status: 'active',
+          created_at: '2026-12-10T10:00:00Z',
+          updated_at: '2026-12-10T11:00:00Z',
+        },
+      ];
+      const mockProfiles = [
+        {
+          id: 'u-1',
+          name: 'Farmer Karim',
+          phone: '01711111111',
+          role: 'farmer',
+        },
+      ];
+
+      clientMock.from.mockImplementation((table: string) => {
+        if (table === 'wallets') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            order: jest.fn().mockReturnThis(),
+            range: jest
+              .fn()
+              .mockResolvedValue({ data: mockWallets, count: 1, error: null }),
+          };
+        }
+        if (table === 'profiles') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            in: jest
+              .fn()
+              .mockResolvedValue({ data: mockProfiles, error: null }),
+          };
+        }
+        return {};
+      });
+
+      const result = await service.adminListWallets({
+        status: 'active',
+        page: 1,
+        limit: 20,
+      });
+
+      expect(result.data).toHaveLength(1);
+      expect(result.data[0].id).toBe('w-1');
+      expect(result.data[0].name).toBe('Farmer Karim');
+      expect(result.data[0].balance).toBe(5000);
+      expect(result.data[0].user).toEqual({
+        id: 'u-1',
+        name: 'Farmer Karim',
+        phone: '01711111111',
+        role: 'farmer',
+      });
+      expect(result.meta).toEqual({
+        page: 1,
+        limit: 20,
+        total: 1,
+        totalPages: 1,
+      });
+    });
+
+    it('should throw InternalServerErrorException on wallets query error', async () => {
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        order: jest.fn().mockReturnThis(),
+        range: jest.fn().mockResolvedValue({
+          data: null,
+          count: null,
+          error: { message: 'DB error' },
+        }),
+      });
+
+      await expect(service.adminListWallets()).rejects.toThrow(
+        InternalServerErrorException,
+      );
+    });
+  });
+
+  describe('adminListWalletRequests', () => {
+    it('should list wallet requests and attach user profiles without FK join', async () => {
+      const mockRequests = [
+        {
+          id: 'req-1',
+          wallet_id: 'w-1',
+          user_id: 'u-1',
+          type: 'deposit',
+          amount: 2000,
+          transaction_id: 'BKASH-123',
+          payment_method: 'bkash',
+          account_number: '01700000000',
+          status: 'pending',
+          note: 'Deposit via bkash',
+          created_at: '2026-12-10T10:00:00Z',
+          updated_at: '2026-12-10T10:00:00Z',
+        },
+      ];
+      const mockProfiles = [
+        {
+          id: 'u-1',
+          name: 'Buyer Rahim',
+          phone: '01800000000',
+          role: 'buyer',
+          wallet_balance: 1500,
+        },
+      ];
+
+      const orSpy = jest.fn().mockReturnThis();
+      clientMock.from.mockImplementation((table: string) => {
+        if (table === 'wallet_requests') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            or: orSpy,
+            order: jest.fn().mockReturnThis(),
+            range: jest
+              .fn()
+              .mockResolvedValue({ data: mockRequests, count: 1, error: null }),
+          };
+        }
+        if (table === 'profiles') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            in: jest
+              .fn()
+              .mockResolvedValue({ data: mockProfiles, error: null }),
+          };
+        }
+        return {};
+      });
+
+      const result = await service.adminListWalletRequests({
+        type: 'deposit',
+        status: 'pending',
+        search: 'BKASH,()',
+        page: 1,
+        limit: 20,
+      });
+
+      expect(orSpy).toHaveBeenCalledWith(
+        'transaction_id.ilike.%BKASH%,account_number.ilike.%BKASH%',
+      );
+      expect(result.data).toHaveLength(1);
+      expect(result.data[0].id).toBe('req-1');
+      expect(result.data[0].transactionId).toBe('BKASH-123');
+      expect(result.data[0].user).toEqual({
+        id: 'u-1',
+        name: 'Buyer Rahim',
+        phone: '01800000000',
+        role: 'buyer',
+        walletBalance: 1500,
+      });
+      expect(result.meta).toEqual({
+        page: 1,
+        limit: 20,
+        total: 1,
+        totalPages: 1,
+      });
+    });
+
+    it('should throw InternalServerErrorException on wallet_requests query error', async () => {
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        order: jest.fn().mockReturnThis(),
+        range: jest.fn().mockResolvedValue({
+          data: null,
+          count: null,
+          error: { message: 'DB error' },
+        }),
+      });
+
+      await expect(service.adminListWalletRequests()).rejects.toThrow(
+        InternalServerErrorException,
+      );
+    });
+  });
+
+  describe('getWalletRequestById', () => {
+    it('should return wallet request with user profile for admin', async () => {
+      const mockRequest = {
+        id: 'req-1',
+        wallet_id: 'w-1',
+        user_id: 'u-1',
+        type: 'withdrawal',
+        amount: 1000,
+        status: 'pending',
+        created_at: '2026-12-10T10:00:00Z',
+        updated_at: '2026-12-10T10:00:00Z',
+      };
+      const mockProfiles = [
+        {
+          id: 'u-1',
+          name: 'Farmer Karim',
+          phone: '01711111111',
+          role: 'farmer',
+          wallet_balance: 3000,
+        },
+      ];
+
+      clientMock.from.mockImplementation((table: string) => {
+        if (table === 'wallet_requests') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            maybeSingle: jest
+              .fn()
+              .mockResolvedValue({ data: mockRequest, error: null }),
+          };
+        }
+        if (table === 'profiles') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            in: jest
+              .fn()
+              .mockResolvedValue({ data: mockProfiles, error: null }),
+          };
+        }
+        return {};
+      });
+
+      const result = await service.getWalletRequestById('req-1', '', 'ADMIN');
+
+      expect(result.id).toBe('req-1');
+      expect(result.user?.name).toBe('Farmer Karim');
+      expect(result.user?.walletBalance).toBe(3000);
+    });
+
+    it('should throw ForbiddenException when non-owner non-admin accesses request', async () => {
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        maybeSingle: jest.fn().mockResolvedValue({
+          data: { id: 'req-1', user_id: 'u-1', type: 'deposit', amount: 500 },
+          error: null,
+        }),
+      });
+
+      await expect(
+        service.getWalletRequestById('req-1', 'other-user', 'buyer'),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('should throw NotFoundException when request does not exist', async () => {
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        maybeSingle: jest.fn().mockResolvedValue({ data: null, error: null }),
+      });
+
+      await expect(
+        service.getWalletRequestById('missing-id', '', 'ADMIN'),
+      ).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('releaseEscrow double-release protection', () => {
+    it('should throw BadRequestException if escrow lock is already released', async () => {
+      clientMock.from.mockImplementation((table: string) => {
+        if (table === 'escrow_locks') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            maybeSingle: jest.fn().mockResolvedValue({
+              data: { id: 'esc-1', order_id: 'ord-1', status: 'released' },
+              error: null,
+            }),
+          };
+        }
+        if (table === 'orders') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest.fn().mockResolvedValue({
+              data: {
+                id: 'ord-1',
+                farmer_id: 'f-1',
+                final_price: 100,
+                quantity: 1,
+              },
+              error: null,
+            }),
+          };
+        }
+        return {};
+      });
+
+      await expect(service.releaseEscrow('ord-1')).rejects.toThrow(
+        BadRequestException,
+      );
     });
   });
 });

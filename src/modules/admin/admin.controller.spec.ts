@@ -274,6 +274,25 @@ describe('AdminController', () => {
     });
   });
 
+  describe('GET /wallet/requests/:id', () => {
+    it('should return single wallet request details', async () => {
+      const mockRequest = {
+        id: 'req-1',
+        type: 'deposit',
+        amount: 2000,
+        status: 'pending',
+      };
+      (adminService.getWalletRequestById as jest.Mock).mockResolvedValue(
+        mockRequest,
+      );
+
+      const result = await controller.getWalletRequestById('req-1');
+
+      expect(result).toEqual({ success: true, data: mockRequest });
+      expect(adminService.getWalletRequestById).toHaveBeenCalledWith('req-1');
+    });
+  });
+
   describe('PATCH /wallet/requests/:id/verify', () => {
     it('should verify a wallet deposit or withdrawal request', async () => {
       const mockVerified = {

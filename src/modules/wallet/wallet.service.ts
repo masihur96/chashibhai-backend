@@ -160,6 +160,34 @@ export class WalletService {
 
   // ─── Internal Helpers ───────────────────────────────────────────────────────
 
+  /**
+   * Batch-fetch user profiles by IDs without relying on PostgREST FK schema cache joins.
+   */
+  private async fetchProfilesMap(
+    userIds: string[],
+    columns = 'id, name, phone, role',
+  ): Promise<Map<string, any>> {
+    const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      return new Map();
+    }
+
+    const client = this.supabaseService.getAdminClient();
+    const { data, error } = await client
+      .from('profiles')
+      .select(columns)
+      .in('id', uniqueIds);
+
+    if (error || !data) {
+      this.logger.warn(
+        `Failed to fetch profiles for wallet enrichment: ${error?.message ?? 'no data'}`,
+      );
+      return new Map();
+    }
+
+    return new Map(data.map((profile: any) => [profile.id, profile]));
+  }
+
   private async sendNotificationSafely(
     userId: string,
     title: string,
@@ -373,10 +401,18 @@ export class WalletService {
 
     const now = new Date().toISOString();
 
-    await client
+    const { error: updateProfErr } = await client
       .from('profiles')
       .update({ wallet_balance: newBalance })
       .eq('id', userId);
+
+    if (updateProfErr) {
+      this.logger.error(
+        `Failed to update wallet_balance on profile ${userId}`,
+        updateProfErr,
+      );
+      throw new InternalServerErrorException('Failed to update wallet balance');
+    }
 
     // Best-effort sync with wallets table
     try {
@@ -722,11 +758,26 @@ export class WalletService {
 
     const { data, error } = await client
       .from('wallet_requests')
-      .select('*, user:user_id(id, name, phone, role, wallet_balance)')
+      .select('*')
       .eq('id', requestId)
-      .single();
+      .maybeSingle();
 
-    if (error || !data) {
+    if (error) {
+      if (error.code === '22P02') {
+        throw new NotFoundException(
+          `Wallet request with ID "${requestId}" not found`,
+        );
+      }
+      this.logger.error(
+        `Failed to retrieve wallet request ${requestId}`,
+        error,
+      );
+      throw new InternalServerErrorException(
+        'Failed to retrieve wallet request',
+      );
+    }
+
+    if (!data) {
       throw new NotFoundException(
         `Wallet request with ID "${requestId}" not found`,
       );
@@ -741,7 +792,15 @@ export class WalletService {
       );
     }
 
-    return this.formatWalletRequest(data);
+    const profilesMap = await this.fetchProfilesMap(
+      [data.user_id],
+      'id, name, phone, role, wallet_balance',
+    );
+
+    return this.formatWalletRequest({
+      ...data,
+      user: profilesMap.get(data.user_id),
+    });
   }
 
   // ─── 5. Admin: List All Wallets & Requests, and Verify Deposit/Withdraw ─────
@@ -749,9 +808,7 @@ export class WalletService {
   async adminListWallets(filter?: AdminWalletFilterDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let dbQuery = client
-      .from('wallets')
-      .select('*, user:user_id(id, name, phone, role)', { count: 'exact' });
+    let dbQuery = client.from('wallets').select('*', { count: 'exact' });
 
     if (filter?.status && filter.status !== 'all') {
       dbQuery = dbQuery.eq('status', filter.status);
@@ -771,29 +828,38 @@ export class WalletService {
       throw new InternalServerErrorException('Failed to retrieve wallets');
     }
 
-    const total = count ?? (data?.length || 0);
+    const rows = data || [];
+    const profilesMap = await this.fetchProfilesMap(
+      rows.map((w: any) => w.user_id),
+      'id, name, phone, role',
+    );
+
+    const total = count ?? rows.length;
     const totalPages = Math.ceil(total / limit);
 
     return {
-      data: (data || []).map((w: any) => ({
-        id: w.id,
-        userId: w.user_id,
-        name: w.user?.name ?? '',
-        balance: Number(w.balance ?? 0),
-        totalDeposited: Number(w.total_deposited ?? 0),
-        totalWithdrawn: Number(w.total_withdrawn ?? 0),
-        status: w.status ?? 'active',
-        createdAt: w.created_at,
-        updatedAt: w.updated_at,
-        user: w.user
-          ? {
-              id: w.user.id,
-              name: w.user.name,
-              phone: w.user.phone ?? null,
-              role: w.user.role,
-            }
-          : undefined,
-      })),
+      data: rows.map((w: any) => {
+        const user = profilesMap.get(w.user_id);
+        return {
+          id: w.id,
+          userId: w.user_id,
+          name: user?.name ?? '',
+          balance: Number(w.balance ?? 0),
+          totalDeposited: Number(w.total_deposited ?? 0),
+          totalWithdrawn: Number(w.total_withdrawn ?? 0),
+          status: w.status ?? 'active',
+          createdAt: w.created_at,
+          updatedAt: w.updated_at,
+          user: user
+            ? {
+                id: user.id,
+                name: user.name,
+                phone: user.phone ?? null,
+                role: user.role,
+              }
+            : undefined,
+        };
+      }),
       meta: {
         page,
         limit,
@@ -808,9 +874,7 @@ export class WalletService {
 
     let dbQuery = client
       .from('wallet_requests')
-      .select('*, user:user_id(id, name, phone, role, wallet_balance)', {
-        count: 'exact',
-      });
+      .select('*', { count: 'exact' });
 
     if (filter?.type && filter.type !== 'all') {
       dbQuery = dbQuery.eq('type', filter.type);
@@ -822,10 +886,12 @@ export class WalletService {
       dbQuery = dbQuery.eq('user_id', filter.userId);
     }
     if (filter?.search) {
-      const s = filter.search.trim();
-      dbQuery = dbQuery.or(
-        `transaction_id.ilike.%${s}%,account_number.ilike.%${s}%`,
-      );
+      const s = filter.search.trim().replace(/[,()]/g, '');
+      if (s) {
+        dbQuery = dbQuery.or(
+          `transaction_id.ilike.%${s}%,account_number.ilike.%${s}%`,
+        );
+      }
     }
 
     const page = filter?.page && filter.page > 0 ? filter.page : 1;
@@ -844,11 +910,22 @@ export class WalletService {
       );
     }
 
-    const total = count ?? (data?.length || 0);
+    const rows = data || [];
+    const profilesMap = await this.fetchProfilesMap(
+      rows.map((r: any) => r.user_id),
+      'id, name, phone, role, wallet_balance',
+    );
+
+    const total = count ?? rows.length;
     const totalPages = Math.ceil(total / limit);
 
     return {
-      data: (data || []).map((row) => this.formatWalletRequest(row)),
+      data: rows.map((row: any) =>
+        this.formatWalletRequest({
+          ...row,
+          user: profilesMap.get(row.user_id),
+        }),
+      ),
       meta: {
         page,
         limit,
@@ -1001,6 +1078,8 @@ export class WalletService {
         .from('wallet_requests')
         .update({
           status: 'pending',
+          transaction_id: request.transaction_id ?? null,
+          admin_note: request.admin_note ?? null,
           verified_by: null,
           verified_at: null,
           updated_at: new Date().toISOString(),
@@ -1144,6 +1223,12 @@ export class WalletService {
       throw new NotFoundException(`Order with ID "${orderId}" not found`);
     }
 
+    if (lock?.status && lock.status !== 'locked') {
+      throw new BadRequestException(
+        `Escrow for order "${orderId}" has already been ${lock.status}`,
+      );
+    }
+
     const totalAmount =
       customAmount ??
       (lock
@@ -1195,6 +1280,12 @@ export class WalletService {
 
     if (orderErr || !order) {
       throw new NotFoundException(`Order with ID "${orderId}" not found`);
+    }
+
+    if (lock?.status && lock.status !== 'locked') {
+      throw new BadRequestException(
+        `Escrow for order "${orderId}" has already been ${lock.status}`,
+      );
     }
 
     const refundAmount = lock

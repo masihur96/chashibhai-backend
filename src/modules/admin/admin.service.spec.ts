@@ -510,6 +510,20 @@ describe('AdminService', () => {
       });
     });
 
+    it('should delegate getWalletRequestById to WalletService as ADMIN', async () => {
+      const mockRequest = { id: 'req-1', type: 'deposit', amount: 2000 };
+      walletServiceMock.getWalletRequestById.mockResolvedValue(mockRequest);
+
+      const result = await service.getWalletRequestById('req-1');
+
+      expect(result).toEqual(mockRequest);
+      expect(walletServiceMock.getWalletRequestById).toHaveBeenCalledWith(
+        'req-1',
+        '',
+        'ADMIN',
+      );
+    });
+
     it('should delegate verifyWalletRequest to WalletService', async () => {
       const mockVerified = { success: true, newBalance: 10000 };
       walletServiceMock.verifyWalletRequest.mockResolvedValue(mockVerified);
