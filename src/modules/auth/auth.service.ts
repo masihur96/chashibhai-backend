@@ -2,6 +2,8 @@ import {
   Injectable,
   UnauthorizedException,
   BadRequestException,
+  ConflictException,
+  HttpStatus,
   InternalServerErrorException,
   Logger,
 } from '@nestjs/common';
@@ -9,15 +11,32 @@ import { JwtService } from '@nestjs/jwt';
 import { SupabaseService } from '../supabase/supabase.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
+import {
+  LoginOrRegisterDto,
+  RegistrationRole,
+} from './dto/login-or-register.dto';
 import { OtpSendDto } from './dto/otp-send.dto';
 import { OtpVerifyDto } from './dto/otp-verify.dto';
 import { RefreshDto } from './dto/refresh.dto';
 import { KycDto } from './dto/kyc.dto';
 import { PrismaService } from '../../prisma/prisma.service';
 
+interface AuthUserRecord {
+  id: string;
+  phone?: string;
+  email?: string;
+}
+
+interface AccountLookupResult {
+  exists: boolean;
+  passwordValid: boolean;
+  authUser: AuthUserRecord | null;
+}
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
+  private readonly inFlightPhoneLocks = new Map<string, Promise<void>>();
 
   constructor(
     private readonly supabaseService: SupabaseService,
@@ -35,8 +54,78 @@ export class AuthService {
     return `+88${digits}`;
   }
 
+  /** Produce canonical phone variants so DB lookups match 017..., 88017..., and +88017... */
+  private getPhoneVariants(phone: string): string[] {
+    const trimmed = phone.trim();
+    const digits = trimmed.replace(/\D/g, '');
+    let local = digits;
+    if (digits.startsWith('880') && digits.length >= 13) {
+      local = digits.slice(2);
+    }
+    const withCountry = local.startsWith('880') ? local : `88${local}`;
+    const withPlus = `+${withCountry}`;
+    return Array.from(
+      new Set([trimmed, local, digits, withCountry, withPlus].filter(Boolean)),
+    );
+  }
+
+  /** Serialize concurrent registration attempts for the same phone number */
+  private async withPhoneLock<T>(
+    normalizedPhone: string,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const previous =
+      this.inFlightPhoneLocks.get(normalizedPhone) ?? Promise.resolve();
+    let releaseCurrent!: () => void;
+    const currentGate = new Promise<void>((resolve) => {
+      releaseCurrent = resolve;
+    });
+    const chain = previous.then(
+      () => currentGate,
+      () => currentGate,
+    );
+    this.inFlightPhoneLocks.set(normalizedPhone, chain);
+
+    await previous.catch(() => undefined);
+    try {
+      return await task();
+    } finally {
+      releaseCurrent();
+      if (this.inFlightPhoneLocks.get(normalizedPhone) === chain) {
+        this.inFlightPhoneLocks.delete(normalizedPhone);
+      }
+    }
+  }
+
+  private isDuplicatePhoneError(error: any): boolean {
+    if (!error) return false;
+    const msg = String(error.message ?? '').toLowerCase();
+    const code = String(error.code ?? '');
+    const status = Number(error.status ?? 0);
+    return (
+      code === '23505' ||
+      code === 'phone_exists' ||
+      code === 'user_already_exists' ||
+      status === 422 ||
+      msg.includes('already registered') ||
+      msg.includes('already been registered') ||
+      msg.includes('already exists') ||
+      msg.includes('duplicate')
+    );
+  }
+
+  private throwDuplicatePhoneError(asConflict: boolean): never {
+    if (asConflict) {
+      throw new ConflictException({
+        message: 'Phone number is already registered',
+        code: 'PHONE_ALREADY_EXISTS',
+      });
+    }
+    throw new BadRequestException('Phone number is already registered');
+  }
+
   /** Build a pair of access + refresh tokens from a Supabase user record */
-  private buildTokens(supabaseUser: any, role: string) {
+  private buildTokens(supabaseUser: AuthUserRecord, role: string) {
     const payload = {
       sub: supabaseUser.id,
       phone: supabaseUser.phone,
@@ -48,146 +137,409 @@ export class AuthService {
     return { accessToken, refreshToken };
   }
 
-  // ─── Register ────────────────────────────────────────────────────────────────
-
-  async register(dto: RegisterDto) {
-    const phone = this.normalizePhone(dto.phone);
+  /**
+   * Look up whether a phone number already exists in auth.users / profiles / users,
+   * and verify the password when an auth account exists.
+   */
+  private async lookupExistingAuthAccount(
+    phoneVariants: string[],
+    normalizedPhone: string,
+    password: string,
+  ): Promise<AccountLookupResult> {
     const client = this.supabaseService.getAdminClient();
 
-    // 1. Create the Supabase Auth user (phone + password)
+    const authUsers = await this.prisma.$queryRaw<
+      Array<{
+        id: string;
+        phone: string | null;
+        email: string | null;
+        is_valid: boolean | null;
+      }>
+    >`
+      SELECT id, phone, email, (encrypted_password IS NOT NULL AND encrypted_password = crypt(${password}, encrypted_password)) AS is_valid
+      FROM auth.users
+      WHERE phone = ANY(${phoneVariants}::text[])
+      LIMIT 1;
+    `;
+
+    if (authUsers.length > 0) {
+      const found = authUsers[0];
+      let passwordValid = found.is_valid === true;
+
+      // Fallback check via Supabase Auth in case of non-bcrypt password hash
+      if (!passwordValid) {
+        const signInPhone = found.phone
+          ? found.phone.startsWith('+')
+            ? found.phone
+            : `+${found.phone}`
+          : normalizedPhone;
+        const { data, error } = await client.auth.signInWithPassword({
+          phone: signInPhone,
+          password,
+        });
+        if (!error && data?.user) {
+          passwordValid = true;
+        }
+      }
+
+      return {
+        exists: true,
+        passwordValid,
+        authUser: {
+          id: found.id,
+          phone: found.phone ?? normalizedPhone,
+          email: found.email ?? '',
+        },
+      };
+    }
+
+    // Cross-check profiles and users tables to prevent orphaned/duplicate registrations
+    const [{ data: existingProfiles }, existingPrismaUser] = await Promise.all([
+      client.from('profiles').select('id, phone').in('phone', phoneVariants).limit(1),
+      this.prisma.user.findFirst({
+        where: { phone: { in: phoneVariants } },
+        select: { id: true, phone: true },
+      }),
+    ]);
+
+    if ((existingProfiles && existingProfiles.length > 0) || existingPrismaUser) {
+      const { data, error } = await client.auth.signInWithPassword({
+        phone: normalizedPhone,
+        password,
+      });
+      if (!error && data?.user) {
+        return {
+          exists: true,
+          passwordValid: true,
+          authUser: {
+            id: data.user.id,
+            phone: data.user.phone ?? normalizedPhone,
+            email: data.user.email ?? '',
+          },
+        };
+      }
+      return {
+        exists: true,
+        passwordValid: false,
+        authUser: null,
+      };
+    }
+
+    return {
+      exists: false,
+      passwordValid: false,
+      authUser: null,
+    };
+  }
+
+  private async fetchProfileForAuth(userId: string) {
+    const client = this.supabaseService.getAdminClient();
+    const { data: profile, error: profileError } = await client
+      .from('profiles')
+      .select(
+        'id, name, phone, role, is_verified, is_banned, nid_verified, wallet_balance, avatar_url',
+      )
+      .eq('id', userId)
+      .single();
+
+    if (profileError || !profile) {
+      throw new UnauthorizedException({
+        message: 'User profile not found',
+        code: 'USER_PROFILE_NOT_FOUND',
+      });
+    }
+
+    if (profile.is_banned) {
+      throw new UnauthorizedException({
+        message: 'Your account has been suspended. Please contact support.',
+        code: 'ACCOUNT_SUSPENDED',
+      });
+    }
+
+    return profile;
+  }
+
+  private async createUserAccount(params: {
+    name: string;
+    normalizedPhone: string;
+    password: string;
+    role: string;
+    duplicateAsConflict: boolean;
+  }) {
+    const client = this.supabaseService.getAdminClient();
+
+    // 1. Create the Supabase Auth user (Supabase hashes the password via bcrypt)
     const { data: authData, error: signUpError } =
       await client.auth.admin.createUser({
-        phone,
-        password: dto.password,
+        phone: params.normalizedPhone,
+        password: params.password,
         phone_confirm: false, // OTP verification required separately
-        user_metadata: { name: dto.name, role: dto.role },
+        user_metadata: { name: params.name, role: params.role },
       });
 
-    if (signUpError) {
-      if (signUpError.message.includes('already registered')) {
-        throw new BadRequestException('Phone number is already registered');
+    if (signUpError || !authData?.user) {
+      if (this.isDuplicatePhoneError(signUpError)) {
+        this.throwDuplicatePhoneError(params.duplicateAsConflict);
       }
       this.logger.error('Supabase register error', signUpError);
       throw new InternalServerErrorException('Registration failed');
     }
 
     const userId = authData.user.id;
+    const profileRole = params.role.toLowerCase();
 
     // 2. Insert extended profile row
     const { error: profileError } = await client.from('profiles').insert({
       id: userId,
-      name: dto.name,
-      phone,
-      role: dto.role.toLowerCase(),
+      name: params.name,
+      phone: params.normalizedPhone,
+      role: profileRole,
     });
 
     if (profileError) {
       // Rollback: delete the auth user so the data stays consistent
-      await client.auth.admin.deleteUser(userId);
+      await client.auth.admin.deleteUser(userId).catch((err) => {
+        this.logger.warn(`Rollback deleteUser failed for ${userId}`, err);
+      });
+      if (this.isDuplicatePhoneError(profileError)) {
+        this.throwDuplicatePhoneError(params.duplicateAsConflict);
+      }
       this.logger.error(
         'Profile insert error: ' + JSON.stringify(profileError),
       );
       throw new InternalServerErrorException('Failed to create user profile');
     }
 
-    // Sync to users table for Prisma compatibility
+    // 3. Sync to users table for Prisma compatibility
     await client.from('users').upsert(
       {
         id: userId,
-        name: dto.name,
-        phone,
-        role: dto.role,
+        name: params.name,
+        phone: params.normalizedPhone,
+        role: params.role,
         status: 'PENDING',
       },
       { onConflict: 'id' },
     );
 
-    // 3. Issue tokens
-    const { accessToken, refreshToken } = this.buildTokens(
-      authData.user,
-      dto.role,
+    return {
+      userId,
+      authUser: {
+        id: userId,
+        phone: authData.user.phone ?? params.normalizedPhone,
+        email: authData.user.email ?? '',
+      } as AuthUserRecord,
+      profileRole,
+    };
+  }
+
+  // ─── Unified Login or Register ───────────────────────────────────────────────
+
+  async loginOrRegister(dto: LoginOrRegisterDto): Promise<{
+    statusCode: number;
+    body: Record<string, any>;
+  }> {
+    const trimmedName = dto.name?.trim();
+    const hasName = Boolean(trimmedName);
+    const hasRole = Boolean(dto.role);
+
+    if (hasName !== hasRole) {
+      throw new BadRequestException(
+        'Both name and role (FARMER or BUYER) are required to complete registration',
+      );
+    }
+
+    const isRegistrationSubmission = hasName && hasRole;
+    if (
+      isRegistrationSubmission &&
+      dto.role !== RegistrationRole.FARMER &&
+      dto.role !== RegistrationRole.BUYER
+    ) {
+      throw new BadRequestException('role must be either FARMER or BUYER');
+    }
+
+    const normalizedPhone = this.normalizePhone(dto.phone);
+    const phoneVariants = this.getPhoneVariants(dto.phone);
+
+    const existing = await this.lookupExistingAuthAccount(
+      phoneVariants,
+      normalizedPhone,
+      dto.password,
     );
 
-    return {
-      success: true,
-      data: {
-        accessToken,
-        refreshToken,
-        user: {
-          id: userId,
-          name: dto.name,
-          role: dto.role,
-          isVerified: false,
+    // Case A: Existing User
+    if (existing.exists) {
+      if (isRegistrationSubmission) {
+        this.throwDuplicatePhoneError(true);
+      }
+
+      if (!existing.passwordValid || !existing.authUser) {
+        throw new UnauthorizedException({
+          message: 'Invalid phone number or password',
+          code: 'INVALID_CREDENTIALS',
+        });
+      }
+
+      const profile = await this.fetchProfileForAuth(existing.authUser.id);
+      const { accessToken, refreshToken } = this.buildTokens(
+        existing.authUser,
+        profile.role,
+      );
+
+      return {
+        statusCode: HttpStatus.OK,
+        body: {
+          success: true,
+          data: {
+            status: 'LOGIN_SUCCESS',
+            requiresRegistration: false,
+            accessToken,
+            refreshToken,
+            user: {
+              id: profile.id,
+              name: profile.name,
+              phone:
+                profile.phone ?? existing.authUser.phone ?? normalizedPhone,
+              role: profile.role,
+              isVerified: Boolean(profile.is_verified),
+              nidVerified: Boolean(profile.nid_verified),
+              walletBalance: Number(profile.wallet_balance ?? 0),
+              avatarUrl: profile.avatar_url ?? null,
+            },
+          },
         },
-      },
-    };
+      };
+    }
+
+    // Case B1: New User — initial check (do NOT create an account yet)
+    if (!isRegistrationSubmission) {
+      return {
+        statusCode: HttpStatus.OK,
+        body: {
+          success: true,
+          data: {
+            status: 'REGISTRATION_REQUIRED',
+            requiresRegistration: true,
+            phone: dto.phone.trim(),
+            message: 'Account not found. Please complete registration.',
+          },
+        },
+      };
+    }
+
+    // Case B2: New User — registration completion (locked per phone against concurrent requests)
+    return this.withPhoneLock(normalizedPhone, async () => {
+      const recheck = await this.lookupExistingAuthAccount(
+        phoneVariants,
+        normalizedPhone,
+        dto.password,
+      );
+      if (recheck.exists) {
+        this.throwDuplicatePhoneError(true);
+      }
+
+      const created = await this.createUserAccount({
+        name: trimmedName!,
+        normalizedPhone,
+        password: dto.password,
+        role: dto.role!,
+        duplicateAsConflict: true,
+      });
+
+      const { accessToken, refreshToken } = this.buildTokens(
+        created.authUser,
+        created.profileRole,
+      );
+
+      return {
+        statusCode: HttpStatus.CREATED,
+        body: {
+          success: true,
+          data: {
+            status: 'REGISTRATION_SUCCESS',
+            requiresRegistration: false,
+            accessToken,
+            refreshToken,
+            user: {
+              id: created.userId,
+              name: trimmedName!,
+              phone: normalizedPhone,
+              role: created.profileRole,
+              isVerified: false,
+              nidVerified: false,
+              walletBalance: 0,
+              avatarUrl: null,
+            },
+          },
+        },
+      };
+    });
+  }
+
+  // ─── Register ────────────────────────────────────────────────────────────────
+
+  async register(dto: RegisterDto) {
+    const normalizedPhone = this.normalizePhone(dto.phone);
+    const phoneVariants = this.getPhoneVariants(dto.phone);
+
+    return this.withPhoneLock(normalizedPhone, async () => {
+      const existing = await this.lookupExistingAuthAccount(
+        phoneVariants,
+        normalizedPhone,
+        dto.password,
+      );
+      if (existing.exists) {
+        this.throwDuplicatePhoneError(false);
+      }
+
+      const created = await this.createUserAccount({
+        name: dto.name.trim(),
+        normalizedPhone,
+        password: dto.password,
+        role: dto.role,
+        duplicateAsConflict: false,
+      });
+
+      const { accessToken, refreshToken } = this.buildTokens(
+        created.authUser,
+        dto.role,
+      );
+
+      return {
+        success: true,
+        data: {
+          accessToken,
+          refreshToken,
+          user: {
+            id: created.userId,
+            name: dto.name.trim(),
+            role: dto.role,
+            isVerified: false,
+          },
+        },
+      };
+    });
   }
 
   // ─── Login ───────────────────────────────────────────────────────────────────
 
   async login(dto: LoginDto) {
-    const phone = this.normalizePhone(dto.phone);
-    const client = this.supabaseService.getAdminClient();
+    const normalizedPhone = this.normalizePhone(dto.phone);
+    const phoneVariants = this.getPhoneVariants(dto.phone);
 
-    let authUser: { id: string; phone?: string; email?: string } | null = null;
+    const existing = await this.lookupExistingAuthAccount(
+      phoneVariants,
+      normalizedPhone,
+      dto.password,
+    );
 
-    // 1. Try Supabase native signInWithPassword
-    const { data, error } = await client.auth.signInWithPassword({
-      phone,
-      password: dto.password,
-    });
-
-    if (!error && data?.user) {
-      authUser = data.user;
-    } else {
-      // 2. Fallback: If Phone Provider is disabled in Supabase Cloud or phone unconfirmed,
-      // verify the password directly against auth.users using pgcrypto crypt()
-      const rawDigits = dto.phone.replace(/\D/g, '');
-      const withCountry = rawDigits.startsWith('880')
-        ? rawDigits
-        : `88${rawDigits}`;
-      const withPlus = `+${withCountry}`;
-
-      const users = await this.prisma.$queryRaw<
-        Array<{
-          id: string;
-          phone: string | null;
-          email: string | null;
-          is_valid: boolean;
-        }>
-      >`
-        SELECT id, phone, email, (encrypted_password = crypt(${dto.password}, encrypted_password)) as is_valid
-        FROM auth.users
-        WHERE phone IN (${dto.phone}, ${rawDigits}, ${withCountry}, ${withPlus})
-        LIMIT 1;
-      `;
-
-      if (!users.length || !users[0].is_valid) {
-        throw new UnauthorizedException('Invalid phone number or password');
-      }
-
-      authUser = {
-        id: users[0].id,
-        phone: users[0].phone ?? phone,
-        email: users[0].email ?? '',
-      };
+    if (!existing.exists || !existing.passwordValid || !existing.authUser) {
+      throw new UnauthorizedException('Invalid phone number or password');
     }
 
-    // Fetch profile for role information
-    const { data: profile, error: profileError } = await client
-      .from('profiles')
-      .select(
-        'id, name, role, is_verified, nid_verified, wallet_balance, avatar_url',
-      )
-      .eq('id', authUser.id)
-      .single();
-
-    if (profileError || !profile) {
-      throw new UnauthorizedException('User profile not found');
-    }
-
+    const profile = await this.fetchProfileForAuth(existing.authUser.id);
     const { accessToken, refreshToken } = this.buildTokens(
-      authUser,
+      existing.authUser,
       profile.role,
     );
 

@@ -27,8 +27,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
         ? exception.getResponse()
         : 'Internal Server Error';
 
-    // Resolve human-readable error message(s)
+    // Resolve human-readable error message(s) and optional error code
     let message: string | string[];
+    let code: string | undefined;
     if (typeof exceptionResponse === 'string') {
       message = exceptionResponse;
     } else if (
@@ -36,6 +37,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
       exceptionResponse !== null
     ) {
       message = (exceptionResponse as any).message ?? 'Internal Server Error';
+      if (typeof (exceptionResponse as any).code === 'string') {
+        code = (exceptionResponse as any).code;
+      }
     } else {
       message = 'Internal Server Error';
     }
@@ -51,6 +55,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     response.status(statusCode).json({
       success: false,
+      ...(code ? { code } : {}),
       error: errorMessage,
       statusCode,
       path: request.url,

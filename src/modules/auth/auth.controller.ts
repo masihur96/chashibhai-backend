@@ -8,9 +8,10 @@ import {
   UseGuards,
   UseInterceptors,
   UploadedFiles,
-  Req,
+  Res,
   Headers,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import {
   ApiTags,
@@ -20,7 +21,7 @@ import {
   ApiConsumes,
   ApiBody,
 } from '@nestjs/swagger';
-import { Request } from 'express';
+import type { Response } from 'express';
 
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -28,6 +29,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
+import { LoginOrRegisterDto } from './dto/login-or-register.dto';
 import { OtpSendDto } from './dto/otp-send.dto';
 import { OtpVerifyDto } from './dto/otp-verify.dto';
 import { RefreshDto } from './dto/refresh.dto';
@@ -38,8 +40,41 @@ import { KycDto } from './dto/kyc.dto';
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
+  // ─── POST /auth/login-or-register ───────────────────────────────────────────
+  @Post('login-or-register')
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
+  @ApiOperation({
+    summary: 'Unified login or conditional registration with phone + password',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'LOGIN_SUCCESS or REGISTRATION_REQUIRED',
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'REGISTRATION_SUCCESS (account created and tokens issued)',
+  })
+  @ApiResponse({ status: 400, description: 'Validation error' })
+  @ApiResponse({
+    status: 401,
+    description: 'INVALID_CREDENTIALS (existing user with wrong password)',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'PHONE_ALREADY_EXISTS (duplicate registration attempt)',
+  })
+  async loginOrRegister(
+    @Body() dto: LoginOrRegisterDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const result = await this.authService.loginOrRegister(dto);
+    res.status(result.statusCode);
+    return result.body;
+  }
+
   // ─── POST /auth/register ─────────────────────────────────────────────────────
   @Post('register')
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
   @ApiOperation({ summary: 'Register with phone + password' })
   @ApiResponse({ status: 201, description: 'User registered successfully' })
   @ApiResponse({
@@ -52,6 +87,7 @@ export class AuthController {
 
   // ─── POST /auth/login ─────────────────────────────────────────────────────────
   @Post('login')
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Login with phone + password, returns JWT' })
   @ApiResponse({ status: 200, description: 'Login successful' })
