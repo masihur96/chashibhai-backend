@@ -1059,4 +1059,85 @@ describe('Buyer Wallet Reservation & Escrow System (All 18 Scenarios)', () => {
     expect(prisma.db.wallets.get(FARMER_1).available_balance).toBe(3920);
     expect(prisma.db.audit_logs.length).toBeGreaterThan(0);
   });
+
+  // Scenario 19: Direct WalletService.refundEscrow & Auction cancellation automatically restore buyer wallet and deduct escrow/reserved
+  it('19. should automatically add refunded escrow back to buyer wallet and deduct from escrow_locked_balance via WalletService.refundEscrow', async () => {
+    prisma.seedWallet(BUYER_A, 30000);
+    const orderId = 'order-ws-refund-1';
+    prisma.seedOrder({
+      id: orderId,
+      buyer_id: BUYER_A,
+      farmer_id: FARMER_1,
+      order_source: 'demand',
+      commission: 200,
+      status: 'confirmed',
+    });
+
+    const walletService = new WalletService(
+      prisma as any,
+      { getAdminClient: () => ({ from: jest.fn() }) } as any,
+      notificationsMock,
+      escrowService,
+    );
+
+    await walletService.lockEscrow(BUYER_A, 12000, orderId);
+    expect(prisma.db.wallets.get(BUYER_A).available_balance).toBe(18000);
+    expect(prisma.db.wallets.get(BUYER_A).escrow_locked_balance).toBe(12000);
+
+    await walletService.refundEscrow(orderId);
+    expect(prisma.db.wallets.get(BUYER_A).available_balance).toBe(30000);
+    expect(prisma.db.wallets.get(BUYER_A).escrow_locked_balance).toBe(0);
+    expect(prisma.db.wallets.get(BUYER_A).total_balance).toBe(30000);
+  });
+
+  it('20. should automatically deduct reserved_balance and add back to buyer available_balance when auction is cancelled', async () => {
+    prisma.seedWallet(BUYER_A, 50000);
+    prisma.seedWallet(BUYER_B, 40000);
+
+    await escrowService.reserveBidAmount({
+      buyerId: BUYER_A,
+      productId: PRODUCT_1,
+      amount: 15000,
+    });
+    await escrowService.reserveBidAmount({
+      buyerId: BUYER_B,
+      productId: PRODUCT_1,
+      amount: 18000,
+    });
+
+    expect(prisma.db.wallets.get(BUYER_A).available_balance).toBe(35000);
+    expect(prisma.db.wallets.get(BUYER_A).reserved_balance).toBe(15000);
+
+    const supabaseClient = {
+      from: jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({
+          data: {
+            id: PRODUCT_1,
+            farmer_id: FARMER_1,
+            trade_type: 'auction',
+            status: 'active',
+          },
+          error: null,
+        }),
+      }),
+    };
+
+    const bidsService = new BidsService(
+      { getAdminClient: () => supabaseClient } as any,
+      { emitBidPlaced: jest.fn(), emitAuctionEnded: jest.fn() } as any,
+      escrowService,
+      undefined,
+      notificationsMock,
+    );
+
+    const res = await bidsService.cancelAuction(PRODUCT_1, FARMER_1, 'FARMER');
+    expect(res.status).toBe('cancelled');
+    expect(prisma.db.wallets.get(BUYER_A).available_balance).toBe(50000);
+    expect(prisma.db.wallets.get(BUYER_A).reserved_balance).toBe(0);
+    expect(prisma.db.wallets.get(BUYER_B).available_balance).toBe(40000);
+    expect(prisma.db.wallets.get(BUYER_B).reserved_balance).toBe(0);
+  });
 });

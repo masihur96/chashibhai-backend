@@ -4,10 +4,12 @@ import {
   BadRequestException,
   InternalServerErrorException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { WalletService } from '../wallet/wallet.service';
+import { EscrowService } from '../wallet/escrow.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
   AdminDashboardDataDto,
@@ -35,6 +37,7 @@ export class AdminService {
     private readonly prisma: PrismaService,
     private readonly walletService: WalletService,
     private readonly notificationsService: NotificationsService,
+    @Optional() private readonly escrowService?: EscrowService,
   ) {}
 
   // ─── 1. Aggregated Dashboard Stats Overview ─────────────────────────────────
@@ -412,6 +415,26 @@ export class AdminService {
       throw new NotFoundException(`Product with ID "${productId}" not found`);
     }
 
+    // If an auction product is cancelled or rejected, release all active bid reservations back to buyers' wallets
+    if (
+      (dto.status === 'cancelled' || dto.status === 'rejected') &&
+      (updated.trade_type === 'auction' || updated.trade_type === 'both') &&
+      this.escrowService &&
+      typeof (this.prisma as any)?.$transaction === 'function'
+    ) {
+      try {
+        await this.escrowService.releaseAllAuctionReservations(
+          productId,
+          undefined,
+          'cancelled',
+        );
+      } catch (e: any) {
+        this.logger.warn(
+          `Could not release bid reservations for ${dto.status} product ${productId}: ${e.message}`,
+        );
+      }
+    }
+
     // Notify farmer
     await this.notificationsService.sendNotification(
       updated.farmer_id,
@@ -541,7 +564,11 @@ export class AdminService {
           `Could not auto-release escrow for order ${orderId}: ${e.message}`,
         );
       }
-    } else if (newStatus === 'cancelled' && previousStatus !== 'cancelled') {
+    } else if (
+      (newStatus === 'cancelled' || newStatus === 'rejected') &&
+      previousStatus !== 'cancelled' &&
+      previousStatus !== 'rejected'
+    ) {
       try {
         await this.walletService.refundEscrow(orderId);
       } catch (e: any) {

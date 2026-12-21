@@ -572,4 +572,60 @@ export class BidsService {
       releasedReservations,
     };
   }
+
+  // ─── 7. Cancel Buyer's Active Bid & Release Reserved Amount ─────────────────
+
+  async cancelBid(productId: string, buyerId: string, userRole?: string) {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: bid, error: bidError } = await client
+      .from('bids')
+      .select('*')
+      .eq('product_id', productId)
+      .eq('buyer_id', buyerId)
+      .maybeSingle();
+
+    if (bidError || !bid) {
+      throw new NotFoundException(
+        `Active bid not found for buyer on auction "${productId}"`,
+      );
+    }
+
+    if (bid.status === 'cancelled' || bid.status === 'won') {
+      throw new BadRequestException(`Bid is already "${bid.status}"`);
+    }
+
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+    if (this.escrowService && !isAdmin) {
+      const policy = await this.escrowService.getPolicy();
+      if (!policy.activeBidCancelAllowed) {
+        throw new ForbiddenException(
+          'Cancelling an active auction bid is disabled by platform policy',
+        );
+      }
+    }
+
+    let releaseResult: any = null;
+    if (this.escrowService) {
+      releaseResult = await this.escrowService.releaseBidReservation({
+        buyerId,
+        productId,
+        reason: 'cancelled',
+        idempotencyKey: `cancel-bid-${productId}-${buyerId}-${bid.id}`,
+      });
+    }
+
+    await client
+      .from('bids')
+      .update({ status: 'cancelled', updated_at: new Date().toISOString() })
+      .eq('id', bid.id);
+
+    return {
+      success: true,
+      productId,
+      buyerId,
+      releasedAmount: releaseResult?.releasedAmount ?? Number(bid.amount),
+      status: 'cancelled',
+    };
+  }
 }

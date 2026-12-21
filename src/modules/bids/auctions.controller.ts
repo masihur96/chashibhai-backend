@@ -114,6 +114,22 @@ export class AuctionsController {
     const { userId, role } = this.extractUser(user);
     return this.bidsService.cancelAuction(productId, userId, role);
   }
+
+  @Post(':id/bids/cancel')
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.BUYER, Role.ADMIN)
+  @ApiOperation({
+    summary:
+      'Cancel own active bid (when allowed by policy) and return reserved amount to available wallet balance',
+  })
+  @ApiParam({ name: 'id', description: 'Auction Product UUID' })
+  @ApiResponse({ status: 200, description: 'Bid cancelled and reservation released.' })
+  async cancelBid(@Param('id') productId: string, @CurrentUser() user: any) {
+    const { userId, role } = this.extractUser(user);
+    return this.bidsService.cancelBid(productId, userId, role);
+  }
 }
 
 function buyerIdOrSelf(userId: string): string {

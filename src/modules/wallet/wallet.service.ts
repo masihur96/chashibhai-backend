@@ -427,7 +427,9 @@ export class WalletService {
     try {
       const { data: existingWallet } = await client
         .from('wallets')
-        .select('id, total_balance, total_deposited, total_withdrawn')
+        .select(
+          'id, total_balance, available_balance, reserved_balance, escrow_locked_balance, total_deposited, total_withdrawn',
+        )
         .eq('user_id', userId)
         .maybeSingle();
 
@@ -436,13 +438,44 @@ export class WalletService {
         type === 'withdrawal' && delta < 0 ? Math.abs(delta) : 0;
 
       if (existingWallet) {
+        const curReserved = Number(existingWallet.reserved_balance ?? 0);
+        const curEscrow = Number(existingWallet.escrow_locked_balance ?? 0);
+        const curTotal = Number(
+          existingWallet.total_balance ?? currentBalance + curReserved + curEscrow,
+        );
+
+        let nextReserved = curReserved;
+        let nextEscrow = curEscrow;
+        let nextTotal = curTotal;
+
+        if (type === 'escrow' && delta < 0) {
+          nextEscrow = Number((curEscrow + Math.abs(delta)).toFixed(2));
+        } else if (type === 'refund' && delta > 0) {
+          const deducted = Math.min(curEscrow, delta);
+          nextEscrow = Number((curEscrow - deducted).toFixed(2));
+          if (delta > deducted) {
+            nextTotal = Number((curTotal + (delta - deducted)).toFixed(2));
+          }
+        } else if (type === 'bid_reserve' && delta < 0) {
+          nextReserved = Number((curReserved + Math.abs(delta)).toFixed(2));
+        } else if (type === 'bid_release' && delta > 0) {
+          const deducted = Math.min(curReserved, delta);
+          nextReserved = Number((curReserved - deducted).toFixed(2));
+          if (delta > deducted) {
+            nextTotal = Number((curTotal + (delta - deducted)).toFixed(2));
+          }
+        } else {
+          nextTotal = Number(Math.max(0, curTotal + delta).toFixed(2));
+        }
+
         await client
           .from('wallets')
           .update({
             balance: newBalance,
             available_balance: newBalance,
-            total_balance:
-              Number(existingWallet.total_balance ?? newBalance) + delta,
+            total_balance: nextTotal,
+            reserved_balance: nextReserved,
+            escrow_locked_balance: nextEscrow,
             total_deposited:
               Number(existingWallet.total_deposited ?? 0) + depositDelta,
             total_withdrawn:
@@ -1232,6 +1265,18 @@ export class WalletService {
       `Locking escrow: Order ${orderId}, Buyer ${buyerId}, Amount ৳${amount}`,
     );
 
+    if (
+      this.escrowService &&
+      typeof (this.prisma as any)?.$transaction === 'function'
+    ) {
+      return this.escrowService.lockDirectEscrow({
+        buyerId,
+        sourceType: 'direct',
+        orderId,
+        amount,
+      });
+    }
+
     const client = this.supabaseService.getAdminClient();
 
     // 1. Deduct from buyer wallet
@@ -1275,6 +1320,15 @@ export class WalletService {
 
   async releaseEscrow(orderId: string, customAmount?: number) {
     this.logger.log(`Releasing escrow for Order #${orderId}`);
+    if (
+      this.escrowService &&
+      typeof (this.prisma as any)?.$transaction === 'function'
+    ) {
+      return this.escrowService.releaseEscrow({
+        orderId,
+        customAmount,
+      });
+    }
     const client = this.supabaseService.getAdminClient();
 
     const { data: lock } = await client
@@ -1334,6 +1388,12 @@ export class WalletService {
 
   async refundEscrow(orderId: string) {
     this.logger.log(`Refunding escrow for Order #${orderId}`);
+    if (
+      this.escrowService &&
+      typeof (this.prisma as any)?.$transaction === 'function'
+    ) {
+      return this.escrowService.refundEscrow({ orderId });
+    }
     const client = this.supabaseService.getAdminClient();
 
     const { data: lock } = await client

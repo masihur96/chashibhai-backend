@@ -217,4 +217,39 @@ export class OrdersController {
       data: order,
     };
   }
+
+  @Post(':id/cancel')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(OrderParticipantGuard)
+  @ApiOperation({
+    summary:
+      'Cancel order (POST alias): refunds escrow vault back into buyer wallet',
+  })
+  @ApiParam({ name: 'id', description: 'Order UUID' })
+  async cancelPost(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.cancel(id, user);
+  }
+
+  @Patch(':id/reject')
+  @UseGuards(OrderParticipantGuard)
+  @ApiOperation({
+    summary:
+      'Reject order: cancels order and refunds escrow vault back into buyer wallet',
+  })
+  @ApiParam({ name: 'id', description: 'Order UUID' })
+  async rejectPatch(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.cancel(id, user);
+  }
+
+  @Post(':id/reject')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(OrderParticipantGuard)
+  @ApiOperation({
+    summary:
+      'Reject order (POST alias): cancels order and refunds escrow vault back into buyer wallet',
+  })
+  @ApiParam({ name: 'id', description: 'Order UUID' })
+  async rejectPost(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.cancel(id, user);
+  }
 }
