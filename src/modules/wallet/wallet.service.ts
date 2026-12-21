@@ -10,6 +10,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { SupabaseService } from '../supabase/supabase.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { EscrowService } from './escrow.service';
 import { DepositDto } from './dto/deposit.dto';
 import { WithdrawDto } from './dto/withdraw.dto';
 import { QueryTransactionDto } from './dto/query-transaction.dto';
@@ -72,7 +73,10 @@ export interface FormattedWallet {
   userId: string;
   name: string;
   balance: number;
+  totalBalance: number;
   availableBalance: number;
+  reservedBalance: number;
+  escrowLockedBalance: number;
   pendingDeposits: number;
   pendingWithdrawals: number;
   totalDeposited: number;
@@ -96,6 +100,7 @@ export class WalletService {
     private readonly prisma: PrismaService,
     private readonly supabaseService: SupabaseService,
     @Optional() private readonly notificationsService?: NotificationsService,
+    @Optional() private readonly escrowService?: EscrowService,
   ) {}
 
   // ─── Formatting Helpers ─────────────────────────────────────────────────────
@@ -252,6 +257,10 @@ export class WalletService {
         .insert({
           user_id: userId,
           balance: currentBalance,
+          total_balance: currentBalance,
+          available_balance: currentBalance,
+          reserved_balance: 0,
+          escrow_locked_balance: 0,
           total_deposited: 0,
           total_withdrawn: 0,
           status: 'active',
@@ -418,7 +427,7 @@ export class WalletService {
     try {
       const { data: existingWallet } = await client
         .from('wallets')
-        .select('id, total_deposited, total_withdrawn')
+        .select('id, total_balance, total_deposited, total_withdrawn')
         .eq('user_id', userId)
         .maybeSingle();
 
@@ -431,6 +440,9 @@ export class WalletService {
           .from('wallets')
           .update({
             balance: newBalance,
+            available_balance: newBalance,
+            total_balance:
+              Number(existingWallet.total_balance ?? newBalance) + delta,
             total_deposited:
               Number(existingWallet.total_deposited ?? 0) + depositDelta,
             total_withdrawn:
@@ -442,6 +454,10 @@ export class WalletService {
         await client.from('wallets').insert({
           user_id: userId,
           balance: newBalance,
+          total_balance: newBalance,
+          available_balance: newBalance,
+          reserved_balance: 0,
+          escrow_locked_balance: 0,
           total_deposited: depositDelta,
           total_withdrawn: withdrawDelta,
           status: 'active',
@@ -486,7 +502,18 @@ export class WalletService {
     const { pendingDeposits, pendingWithdrawals } =
       await this.getPendingSums(userId);
 
-    const balance = Number(wallet?.balance ?? profile.wallet_balance ?? 0.0);
+    const balance = Number(
+      wallet?.available_balance ??
+        wallet?.balance ??
+        profile.wallet_balance ??
+        0.0,
+    );
+    const reservedBalance = Number(wallet?.reserved_balance ?? 0.0);
+    const escrowLockedBalance = Number(wallet?.escrow_locked_balance ?? 0.0);
+    const totalBalance = Number(
+      wallet?.total_balance ??
+        balance + reservedBalance + escrowLockedBalance,
+    );
     const availableBalance = Number(
       Math.max(0, balance - pendingWithdrawals).toFixed(2),
     );
@@ -496,7 +523,10 @@ export class WalletService {
       userId: profile.id,
       name: profile.name,
       balance,
+      totalBalance,
       availableBalance,
+      reservedBalance,
+      escrowLockedBalance,
       pendingDeposits,
       pendingWithdrawals,
       totalDeposited: Number(wallet?.total_deposited ?? 0.0),
@@ -514,12 +544,52 @@ export class WalletService {
       userId: walletInfo.userId,
       name: walletInfo.name,
       balance: walletInfo.balance,
+      totalBalance: walletInfo.totalBalance,
       availableBalance: walletInfo.availableBalance,
+      reservedBalance: walletInfo.reservedBalance,
+      escrowLockedBalance: walletInfo.escrowLockedBalance,
       pendingDeposits: walletInfo.pendingDeposits,
       pendingWithdrawals: walletInfo.pendingWithdrawals,
       totalDeposited: walletInfo.totalDeposited,
       totalWithdrawn: walletInfo.totalWithdrawn,
       status: walletInfo.status,
+    };
+  }
+
+  async getWalletSummary(userId: string) {
+    const walletInfo = await this.getWallet(userId);
+    const client = this.supabaseService.getAdminClient();
+
+    let activeReservationsCount = 0;
+    let activeEscrowCount = 0;
+
+    try {
+      const { data: locks } = await client
+        .from('escrow_locks')
+        .select('id, status')
+        .eq('buyer_id', userId)
+        .eq('status', 'locked');
+      activeEscrowCount = locks?.length ?? 0;
+    } catch {
+      activeEscrowCount = 0;
+    }
+
+    try {
+      if (typeof this.prisma?.$queryRawUnsafe === 'function') {
+        const resRows: any[] = await this.prisma.$queryRawUnsafe(
+          `SELECT COUNT(*)::int AS cnt FROM bid_reservations WHERE buyer_id = $1::uuid AND status = 'reserved'`,
+          userId,
+        );
+        activeReservationsCount = Number(resRows?.[0]?.cnt ?? 0);
+      }
+    } catch {
+      activeReservationsCount = 0;
+    }
+
+    return {
+      ...walletInfo,
+      activeReservationsCount,
+      activeEscrowCount,
     };
   }
 

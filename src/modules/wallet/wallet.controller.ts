@@ -59,6 +59,24 @@ export class WalletController {
     };
   }
 
+  @Get('summary')
+  @ApiOperation({
+    summary:
+      'Get wallet financial summary (total, available, reserved, escrow_locked balances and active counts)',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Wallet summary retrieved successfully.',
+  })
+  async getSummary(@CurrentUser() user: any) {
+    const { userId } = this.extractUser(user);
+    const summary = await this.walletService.getWalletSummary(userId);
+    return {
+      success: true,
+      data: summary,
+    };
+  }
+
   // ─── 2. GET /balance (Get wallet balance) ──────────────────────────────────
 
   @Get('balance')

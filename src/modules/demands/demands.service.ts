@@ -608,13 +608,7 @@ export class DemandsService {
       );
     }
 
-    // 1. Mark demand as fulfilled
-    await client
-      .from('demand_posts')
-      .update({ status: 'fulfilled' })
-      .eq('id', demandId);
-
-    // 2. Create order via OrdersService
+    // 1. Create order via OrdersService (validates buyer balance & locks escrow first)
     const totalAmount = Number(offer.offer_price) * Number(demand.quantity);
     const order = await this.ordersService.create({
       buyerId: demand.buyer_id,
@@ -624,6 +618,18 @@ export class DemandsService {
       quantity: Number(demand.quantity),
       status: 'confirmed',
     });
+
+    // 2. Mark demand as fulfilled ONLY after order + escrow lock succeeded
+    await client
+      .from('demand_posts')
+      .update({
+        status: 'fulfilled',
+        selected_offer_id: offerId,
+        selected_farmer_id: offer.farmer_id,
+        agreed_price: Number(offer.offer_price),
+        confirmed_at: new Date().toISOString(),
+      })
+      .eq('id', demandId);
 
     // 3. Send notification to farmer
     await this.notificationsService.sendNotification(
@@ -640,6 +646,187 @@ export class DemandsService {
       data: {
         demandId,
         offerId,
+        status: 'fulfilled',
+        order,
+      },
+    };
+  }
+
+  // ─── 9b. Select Supplier (No Wallet Locking) ────────────────────────────────
+
+  async selectSupplier(
+    demandId: string,
+    offerId: string,
+    userId: string,
+    userRole?: string,
+  ) {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: demand, error: demError } = await client
+      .from('demand_posts')
+      .select('*')
+      .eq('id', demandId)
+      .single();
+
+    if (demError || !demand) {
+      throw new NotFoundException(`Demand with ID "${demandId}" not found`);
+    }
+
+    const isOwner = demand.buyer_id === userId;
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+    if (!isOwner && !isAdmin) {
+      throw new ForbiddenException(
+        'Only the demand creator can select a supplier',
+      );
+    }
+
+    if (demand.status === 'fulfilled' || demand.status === 'expired') {
+      throw new BadRequestException(
+        `Cannot select supplier on a ${demand.status} demand`,
+      );
+    }
+
+    const { data: offer, error: offerError } = await client
+      .from('demand_offers')
+      .select('*')
+      .eq('id', offerId)
+      .eq('demand_id', demandId)
+      .single();
+
+    if (offerError || !offer) {
+      throw new NotFoundException(
+        `Offer with ID "${offerId}" not found for this demand`,
+      );
+    }
+
+    await client
+      .from('demand_posts')
+      .update({
+        status: 'supplier_selected',
+        selected_offer_id: offerId,
+        selected_farmer_id: offer.farmer_id,
+        agreed_price: Number(offer.offer_price),
+      })
+      .eq('id', demandId);
+
+    return {
+      success: true,
+      message: 'Supplier selected. No wallet funds locked until confirmation.',
+      data: {
+        demandId,
+        selectedOfferId: offerId,
+        selectedFarmerId: offer.farmer_id,
+        agreedPrice: Number(offer.offer_price),
+        status: 'supplier_selected',
+      },
+    };
+  }
+
+  // ─── 9c. Confirm Demand (Validate Balance, Lock Escrow, Create Order) ──────
+
+  async confirmDemand(
+    demandId: string,
+    userId: string,
+    userRole?: string,
+    dto?: { offerId?: string; agreedPrice?: number },
+  ) {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: demand, error: demError } = await client
+      .from('demand_posts')
+      .select('*')
+      .eq('id', demandId)
+      .single();
+
+    if (demError || !demand) {
+      throw new NotFoundException(`Demand with ID "${demandId}" not found`);
+    }
+
+    const isOwner = demand.buyer_id === userId;
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+    if (!isOwner && !isAdmin) {
+      throw new ForbiddenException(
+        'Only the demand creator can confirm this demand',
+      );
+    }
+
+    if (demand.status === 'fulfilled') {
+      throw new BadRequestException(
+        'This demand post has already been fulfilled',
+      );
+    }
+    if (demand.status === 'expired' || demand.status === 'cancelled') {
+      throw new BadRequestException(
+        `Cannot confirm a ${demand.status} demand post`,
+      );
+    }
+
+    const targetOfferId = dto?.offerId ?? demand.selected_offer_id;
+    if (!targetOfferId) {
+      throw new BadRequestException(
+        'No supplier offer selected. Provide offerId or call select-supplier first.',
+      );
+    }
+
+    const { data: offer, error: offerError } = await client
+      .from('demand_offers')
+      .select('*')
+      .eq('id', targetOfferId)
+      .eq('demand_id', demandId)
+      .single();
+
+    if (offerError || !offer) {
+      throw new NotFoundException(
+        `Offer with ID "${targetOfferId}" not found for this demand`,
+      );
+    }
+
+    const finalUnitPrice = Number(
+      dto?.agreedPrice ?? demand.agreed_price ?? offer.offer_price,
+    );
+    if (isNaN(finalUnitPrice) || finalUnitPrice <= 0) {
+      throw new BadRequestException('A valid positive agreedPrice is required');
+    }
+
+    const quantity = Number(demand.quantity);
+    const totalAmount = Number((finalUnitPrice * quantity).toFixed(2));
+
+    // Create order & lock escrow (if balance insufficient, throws and does NOT mark fulfilled)
+    const order = await this.ordersService.create({
+      buyerId: demand.buyer_id,
+      farmerId: offer.farmer_id,
+      demandId: demand.id,
+      finalPrice: finalUnitPrice,
+      quantity,
+      totalAmount,
+      orderSource: 'demand',
+      status: 'confirmed',
+    });
+
+    await client
+      .from('demand_posts')
+      .update({
+        status: 'fulfilled',
+        selected_offer_id: targetOfferId,
+        selected_farmer_id: offer.farmer_id,
+        agreed_price: finalUnitPrice,
+        confirmed_at: new Date().toISOString(),
+      })
+      .eq('id', demandId);
+
+    await this.notificationsService.sendNotification(
+      offer.farmer_id,
+      'Demand Confirmed & Escrow Locked!',
+      `Buyer confirmed your offer for "${demand.product_name}". Order #${order.id} is confirmed with ৳${totalAmount} locked in escrow.`,
+      { demandId, offerId: targetOfferId, orderId: order.id, totalAmount },
+    );
+
+    return {
+      success: true,
+      message: 'Demand confirmed, escrow locked, and order created.',
+      data: {
+        demandId,
+        offerId: targetOfferId,
         status: 'fulfilled',
         order,
       },

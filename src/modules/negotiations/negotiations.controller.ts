@@ -166,6 +166,17 @@ export class NegotiationsController {
     return this.negotiationsService.createOffer(id, userId, dto, role);
   }
 
+  @Post(':id/offers')
+  @UseGuards(NegotiationParticipantGuard)
+  @ApiOperation({ summary: 'Alias POST /:id/offers for submitting counter-offer' })
+  async createOfferPlural(
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+    @Body() dto: CreateOfferDto,
+  ) {
+    return this.createOffer(id, user, dto);
+  }
+
   // ─── 5. PATCH & POST /:id/accept (Accept Offer → Create Order) ────────────
 
   @Patch(':id/accept')

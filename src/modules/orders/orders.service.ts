@@ -5,9 +5,11 @@ import {
   BadRequestException,
   InternalServerErrorException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
 import { WalletService } from '../wallet/wallet.service';
+import { EscrowService } from '../wallet/escrow.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ProductsService } from '../products/products.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -26,6 +28,8 @@ export interface CreateOrderInput {
   quantity?: number;
   unit?: string;
   status?: string;
+  orderSource?: 'auction' | 'negotiation' | 'demand' | 'direct';
+  skipEscrowLock?: boolean;
 }
 
 export interface FormattedOrder {
@@ -58,6 +62,7 @@ export class OrdersService {
     private readonly notificationsService: NotificationsService,
     private readonly productsService: ProductsService,
     private readonly prisma: PrismaService,
+    @Optional() private readonly escrowService?: EscrowService,
   ) {}
 
   /**
@@ -139,6 +144,13 @@ export class OrdersService {
 
     const supplyId = input.supplyId ?? input.productId ?? null;
     const demandId = input.demandId ?? null;
+    const orderSource =
+      input.orderSource ??
+      (input.negotiationId
+        ? 'negotiation'
+        : demandId
+          ? 'demand'
+          : 'direct');
 
     const payload = {
       supply_id: supplyId,
@@ -149,12 +161,12 @@ export class OrdersService {
       final_price: finalPrice,
       quantity,
       commission,
+      order_source: orderSource,
+      escrow_status: 'locked',
       status: input.status ?? 'pending',
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
-
-    let createdOrder: any = null;
 
     const { data, error } = await client
       .from('orders')
@@ -164,24 +176,61 @@ export class OrdersService {
 
     if (error || !data) {
       this.logger.error('Failed to insert order into Supabase', error);
-      // Fallback mock order object if DB insert had issues
-      createdOrder = {
-        id: `ord-${Date.now()}`,
-        ...payload,
-      };
-    } else {
-      createdOrder = data;
+      throw new InternalServerErrorException(
+        error?.message ?? 'Failed to create order',
+      );
     }
 
-    // Call WalletService to lock escrow from buyer's wallet
-    try {
-      await this.walletService.lockEscrow(
-        input.buyerId,
-        subtotal,
-        createdOrder.id,
-      );
-    } catch (err: any) {
-      this.logger.warn(`Could not lock escrow: ${err.message}`);
+    const createdOrder = data;
+
+    // Lock escrow from buyer's wallet BEFORE confirming order; roll back order if lock fails
+    if (!input.skipEscrowLock) {
+      try {
+        const usePrismaEscrow =
+          this.escrowService &&
+          typeof (this.prisma as any)?.$transaction === 'function';
+
+        if (usePrismaEscrow) {
+          if (orderSource === 'negotiation' && input.negotiationId) {
+            await this.escrowService!.lockNegotiationPayment({
+              buyerId: input.buyerId,
+              farmerId: input.farmerId,
+              negotiationId: input.negotiationId,
+              orderId: createdOrder.id,
+              amount: subtotal,
+            });
+          } else if (orderSource === 'demand' && demandId) {
+            await this.escrowService!.lockDemandPayment({
+              buyerId: input.buyerId,
+              farmerId: input.farmerId,
+              demandId,
+              orderId: createdOrder.id,
+              amount: subtotal,
+            });
+          } else {
+            await this.escrowService!.lockDirectEscrow({
+              buyerId: input.buyerId,
+              farmerId: input.farmerId,
+              sourceType: 'direct',
+              sourceId: supplyId,
+              orderId: createdOrder.id,
+              amount: subtotal,
+            });
+          }
+        } else {
+          await this.walletService.lockEscrow(
+            input.buyerId,
+            subtotal,
+            createdOrder.id,
+          );
+        }
+      } catch (err: any) {
+        this.logger.error(
+          `Escrow lock failed for order ${createdOrder.id}: ${err.message}`,
+        );
+        await client.from('orders').delete().eq('id', createdOrder.id);
+        throw err;
+      }
     }
 
     // Send notifications to buyer & farmer
@@ -370,10 +419,29 @@ export class OrdersService {
       );
     }
 
-    if (order.status !== 'dispatched') {
+    if (order.status !== 'dispatched' && order.status !== 'delivered') {
       throw new BadRequestException(
         `Order status is "${order.status}". Only dispatched orders can be confirmed as delivered.`,
       );
+    }
+
+    const usePrismaEscrow =
+      this.escrowService &&
+      typeof (this.prisma as any)?.$transaction === 'function';
+
+    if (usePrismaEscrow) {
+      await this.escrowService!.releaseEscrow({
+        orderId,
+        releasedBy: buyerId,
+      });
+
+      const { data: refreshed } = await client
+        .from('orders')
+        .select('*')
+        .eq('id', orderId)
+        .single();
+
+      return this.formatOrder(refreshed ?? { ...order, status: 'completed' });
     }
 
     // 1. Update order status to 'delivered'
@@ -436,31 +504,56 @@ export class OrdersService {
       );
     }
 
-    if (order.status === 'delivered') {
+    if (order.status === 'delivered' || order.status === 'completed') {
       throw new BadRequestException('Cannot cancel an already delivered order');
+    }
+    if (order.status === 'disputed') {
+      throw new BadRequestException(
+        'Cannot cancel an order with an active dispute',
+      );
     }
     if (order.status === 'cancelled') {
       throw new BadRequestException('Order is already cancelled');
     }
 
-    // 1. Update status to 'cancelled'
-    const { data: updated, error: updateError } = await client
-      .from('orders')
-      .update({
-        status: 'cancelled',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', orderId)
-      .select()
-      .single();
+    const usePrismaEscrow =
+      this.escrowService &&
+      typeof (this.prisma as any)?.$transaction === 'function';
 
-    if (updateError || !updated) {
-      this.logger.error(`Failed to cancel order ${orderId}`, updateError);
-      throw new InternalServerErrorException('Failed to cancel order');
+    let updated: any = null;
+    if (usePrismaEscrow) {
+      await this.escrowService!.refundEscrow({
+        orderId,
+        cancelledBy: userId,
+        applyPenalty: true,
+      });
+      const { data: refreshed } = await client
+        .from('orders')
+        .select('*')
+        .eq('id', orderId)
+        .single();
+      updated = refreshed ?? { ...order, status: 'cancelled' };
+    } else {
+      // 1. Update status to 'cancelled'
+      const { data: upd, error: updateError } = await client
+        .from('orders')
+        .update({
+          status: 'cancelled',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', orderId)
+        .select()
+        .single();
+
+      if (updateError || !upd) {
+        this.logger.error(`Failed to cancel order ${orderId}`, updateError);
+        throw new InternalServerErrorException('Failed to cancel order');
+      }
+      updated = upd;
+
+      // 2. Refund escrow to buyer via WalletService
+      await this.walletService.refundEscrow(orderId);
     }
-
-    // 2. Refund escrow to buyer via WalletService
-    await this.walletService.refundEscrow(orderId);
 
     // 3. Restore deducted product quantity (and reactivate 'sold' product if quantity > 0)
     if (order.supply_id && Number(order.quantity) > 0) {
@@ -491,6 +584,25 @@ export class OrdersService {
     );
 
     return this.formatOrder(updated);
+  }
+
+  // ─── 6b. Open Dispute (Participant) ─────────────────────────────────────────
+
+  async openDispute(
+    orderId: string,
+    userId: string,
+    reason: string,
+    evidenceUrls?: string[],
+  ) {
+    if (!this.escrowService) {
+      throw new InternalServerErrorException('EscrowService is unavailable');
+    }
+    return this.escrowService.openDispute({
+      orderId,
+      userId,
+      reason,
+      evidenceUrls,
+    });
   }
 
   // ─── 7. Generate Invoice Data (Participant Only) ─────────────────────────────

@@ -10,6 +10,7 @@ import {
   HttpCode,
   HttpStatus,
   Header,
+  Optional,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -19,6 +20,7 @@ import {
   ApiParam,
 } from '@nestjs/swagger';
 import { AdminService } from './admin.service';
+import { EscrowService } from '../wallet/escrow.service';
 import {
   AdminDashboardResponseDto,
   UserFilterDto,
@@ -46,7 +48,10 @@ import { Role } from '@prisma/client';
 @Roles(Role.ADMIN)
 @Controller('admin')
 export class AdminController {
-  constructor(private readonly adminService: AdminService) {}
+  constructor(
+    private readonly adminService: AdminService,
+    @Optional() private readonly escrowService?: EscrowService,
+  ) {}
 
   // ─── 1. GET /dashboard (Aggregated stats overview) ──────────────────────────
 
@@ -341,5 +346,64 @@ export class AdminController {
   })
   async exportTransactionsReport(): Promise<string> {
     return this.adminService.getTransactionReportCsv();
+  }
+
+  // ─── 15. Financial Policy & Dispute Resolution (Escrow Admin Controls) ────
+
+  @Get('financial-policy')
+  @ApiOperation({
+    summary: 'Get platform commission and cancellation penalty policies',
+  })
+  async getFinancialPolicy() {
+    const data = await this.escrowService?.getPolicy();
+    return { success: true, data };
+  }
+
+  @Patch('financial-policy')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Update commission rate and cancellation penalty policies (recorded in audit logs)',
+  })
+  async updateFinancialPolicy(
+    @CurrentUser() user: any,
+    @Body()
+    body: {
+      commissionRate?: number;
+      auctionWinnerCancelPenaltyRate?: number;
+      confirmedOrderCancelPenaltyRate?: number;
+      activeBidCancelAllowed?: boolean;
+    },
+  ) {
+    const adminId = user?.supabaseId || user?.sub || user?.id;
+    const data = await this.escrowService?.updatePolicy(adminId, body);
+    return { success: true, data };
+  }
+
+  @Post('disputes/:id/resolve')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Resolve a disputed order escrow (refund_buyer, release_farmer, or split; recorded in audit logs)',
+  })
+  @ApiParam({ name: 'id', description: 'Dispute UUID' })
+  async resolveDispute(
+    @Param('id') disputeId: string,
+    @CurrentUser() user: any,
+    @Body()
+    body: {
+      resolution: 'refund_buyer' | 'release_farmer' | 'split';
+      refundAmount?: number;
+      releaseAmount?: number;
+      resolutionNote?: string;
+    },
+  ) {
+    const adminId = user?.supabaseId || user?.sub || user?.id;
+    const data = await this.escrowService?.resolveDispute({
+      disputeId,
+      adminId,
+      ...body,
+    });
+    return { success: true, data };
   }
 }

@@ -181,7 +181,7 @@ export class DemandsController {
   @Roles(Role.FARMER, Role.ADMIN)
   @ApiOperation({
     summary:
-      'Farmer submits an offer on an active demand post (with offerPrice and optional note)',
+      'Farmer submits an offer on an active demand post (with offerPrice and optional note; no wallet lock)',
   })
   @ApiParam({ name: 'id', description: 'Demand UUID' })
   @ApiResponse({
@@ -199,6 +199,20 @@ export class DemandsController {
       success: true,
       data: offer,
     };
+  }
+
+  @Post(':id/offers')
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.FARMER, Role.ADMIN)
+  @ApiOperation({ summary: 'Alias POST /:id/offers for farmer offer submission' })
+  async createOfferPlural(
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+    @Body() dto: CreateDemandOfferDto,
+  ) {
+    return this.createOffer(id, user, dto);
   }
 
   // ─── 8. GET /:id/offers (List Offers on a Demand, Role: Buyer / Owner) ─────
@@ -247,5 +261,57 @@ export class DemandsController {
   ) {
     const { userId, role } = this.extractUser(user);
     return this.demandsService.acceptOffer(demandId, offerId, userId, role);
+  }
+
+  // ─── 10. POST /:id/select-supplier (Select Farmer Without Locking Wallet) ──
+
+  @Post(':id/select-supplier')
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.BUYER, Role.ADMIN)
+  @ApiOperation({
+    summary:
+      'Select a farmer offer on a demand post (does NOT lock buyer wallet balance)',
+  })
+  @ApiParam({ name: 'id', description: 'Demand UUID' })
+  @ApiResponse({ status: 200, description: 'Supplier selected.' })
+  async selectSupplier(
+    @Param('id') demandId: string,
+    @CurrentUser() user: any,
+    @Body() body: { offerId: string },
+  ) {
+    const { userId, role } = this.extractUser(user);
+    return this.demandsService.selectSupplier(
+      demandId,
+      body.offerId,
+      userId,
+      role,
+    );
+  }
+
+  // ─── 11. POST /:id/confirm (Confirm Supplier, Lock Escrow, Create Order) ───
+
+  @Post(':id/confirm')
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.BUYER, Role.ADMIN)
+  @ApiOperation({
+    summary:
+      'Confirm selected supplier and agreed price: validates balance, locks escrow, and creates order',
+  })
+  @ApiParam({ name: 'id', description: 'Demand UUID' })
+  @ApiResponse({
+    status: 200,
+    description: 'Demand confirmed, escrow locked, order created.',
+  })
+  async confirmDemand(
+    @Param('id') demandId: string,
+    @CurrentUser() user: any,
+    @Body() body?: { offerId?: string; agreedPrice?: number },
+  ) {
+    const { userId, role } = this.extractUser(user);
+    return this.demandsService.confirmDemand(demandId, userId, role, body);
   }
 }

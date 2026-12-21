@@ -1,11 +1,15 @@
 import {
   Controller,
   Get,
+  Post,
   Patch,
+  Body,
   Param,
   Query,
   UseGuards,
   UnauthorizedException,
+  HttpCode,
+  HttpStatus,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -146,6 +150,50 @@ export class OrdersController {
     return {
       success: true,
       data: order,
+    };
+  }
+
+  @Post(':id/confirm-delivery')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RolesGuard, OrderParticipantGuard)
+  @Roles(Role.BUYER, Role.ADMIN)
+  @ApiOperation({
+    summary:
+      'Confirm delivery (POST alias): verifies escrow is locked, deducts commission, credits farmer wallet, and marks order completed',
+  })
+  @ApiParam({ name: 'id', description: 'Order UUID' })
+  @ApiResponse({
+    status: 200,
+    description: 'Delivery confirmed and escrow released.',
+  })
+  async confirmDelivery(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.deliver(id, user);
+  }
+
+  @Post(':id/dispute')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(OrderParticipantGuard)
+  @ApiOperation({
+    summary:
+      'Open a delivery/order dispute; keeps escrow locked until admin resolution',
+  })
+  @ApiParam({ name: 'id', description: 'Order UUID' })
+  @ApiResponse({ status: 201, description: 'Dispute opened and escrow held.' })
+  async openDispute(
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+    @Body() body: { reason: string; evidenceUrls?: string[] },
+  ) {
+    const { userId } = this.extractUser(user);
+    const dispute = await this.ordersService.openDispute(
+      id,
+      userId,
+      body.reason,
+      body.evidenceUrls,
+    );
+    return {
+      success: true,
+      data: dispute,
     };
   }
 
