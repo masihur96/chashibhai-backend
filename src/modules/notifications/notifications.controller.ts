@@ -27,10 +27,7 @@ import {
   SendFirebaseNotificationDto,
 } from './dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
-import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
-import { Role } from '@prisma/client';
 
 @ApiTags('Notifications')
 @ApiBearerAuth()
@@ -131,13 +128,11 @@ export class NotificationsController {
   }
 
   @Post('fcm/send')
-  @UseGuards(RolesGuard)
-  @Roles(Role.ADMIN)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Send a Firebase push notification (Admin only)',
+    summary: 'Send a Firebase push notification',
     description:
-      'Sends a push notification via Firebase Cloud Messaging to a topic, single token, list of tokens, or userId.',
+      'Sends a push notification via Firebase Cloud Messaging to a topic, single token, list of tokens, or userId. Accessible to any authenticated user (Farmer, Buyer, Admin).',
   })
   @ApiResponse({
     status: HttpStatus.OK,

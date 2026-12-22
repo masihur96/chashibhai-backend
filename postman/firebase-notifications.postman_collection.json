@@ -98,7 +98,7 @@
           "response": []
         },
         {
-          "name": "Subscribe My User ID as Topic",
+          "name": "Subscribe User UUID Topic",
           "request": {
             "method": "POST",
             "header": [
@@ -109,19 +109,19 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"userId\": \"{{userId}}\"\n}"
+              "raw": "{\n  \"topic\": \"{{userId}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/api/v1/notifications/fcm/topics/subscribe",
               "host": ["{{baseUrl}}"],
               "path": ["api", "v1", "notifications", "fcm", "topics", "subscribe"]
             },
-            "description": "Subscribes the user's stored `fcm_token` to a topic named after `userId` (or pass `{}` to use the authenticated user's ID and stored token)."
+            "description": "Subscribes the authenticated user's stored `fcm_token` to the specified topic (e.g. their user UUID)."
           },
           "response": []
         },
         {
-          "name": "Unsubscribe My User ID Topic",
+          "name": "Unsubscribe User UUID Topic",
           "request": {
             "method": "POST",
             "header": [
@@ -132,7 +132,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"userId\": \"{{userId}}\"\n}"
+              "raw": "{\n  \"topic\": \"{{userId}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/api/v1/notifications/fcm/topics/unsubscribe",
@@ -146,7 +146,7 @@
                 "unsubscribe"
               ]
             },
-            "description": "Unsubscribes the user's stored `fcm_token` from the topic named after `userId` (or pass `{}` to use the authenticated user's ID)."
+            "description": "Unsubscribes the authenticated user's stored `fcm_token` from the specified topic (e.g. their user UUID)."
           },
           "response": []
         },
@@ -183,21 +183,11 @@
       ]
     },
     {
-      "name": "Send Firebase Notifications (Admin)",
+      "name": "Send Firebase Notifications",
       "item": [
         {
           "name": "Send Notification to Topic",
           "request": {
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{adminAccessToken}}",
-                  "type": "string"
-                }
-              ]
-            },
             "method": "POST",
             "header": [
               {
