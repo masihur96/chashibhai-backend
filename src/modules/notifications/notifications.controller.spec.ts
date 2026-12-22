@@ -17,6 +17,10 @@ describe('NotificationsController', () => {
       findAll: jest.fn(),
       markAsRead: jest.fn(),
       delete: jest.fn(),
+      registerFcmToken: jest.fn(),
+      subscribeToTopic: jest.fn(),
+      unsubscribeFromTopic: jest.fn(),
+      sendFirebaseNotification: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -132,6 +136,86 @@ describe('NotificationsController', () => {
         'notif-1',
         'user-1',
       );
+    });
+  });
+
+  describe('FCM endpoints', () => {
+    it('should register FCM token for user', async () => {
+      const mockResult = {
+        success: true,
+        message: 'FCM token registered successfully',
+      };
+      (notificationsService.registerFcmToken as jest.Mock).mockResolvedValue(
+        mockResult,
+      );
+
+      const result = await controller.registerFcmToken(
+        { sub: 'user-1' },
+        { token: 'fcm-token-1' },
+      );
+
+      expect(result).toEqual(mockResult);
+      expect(notificationsService.registerFcmToken).toHaveBeenCalledWith(
+        'user-1',
+        'fcm-token-1',
+      );
+    });
+
+    it('should subscribe to topic', async () => {
+      const mockResult = { success: true, data: { topic: 'market-alerts' } };
+      (notificationsService.subscribeToTopic as jest.Mock).mockResolvedValue(
+        mockResult,
+      );
+
+      const dto = { topic: 'market-alerts', token: 'fcm-token-1' };
+      const result = await controller.subscribeToTopic({ sub: 'user-1' }, dto);
+
+      expect(result).toEqual(mockResult);
+      expect(notificationsService.subscribeToTopic).toHaveBeenCalledWith(
+        'user-1',
+        dto,
+      );
+    });
+
+    it('should unsubscribe from topic', async () => {
+      const mockResult = { success: true, data: { topic: 'market-alerts' } };
+      (
+        notificationsService.unsubscribeFromTopic as jest.Mock
+      ).mockResolvedValue(mockResult);
+
+      const dto = { topic: 'market-alerts', token: 'fcm-token-1' };
+      const result = await controller.unsubscribeFromTopic(
+        { sub: 'user-1' },
+        dto,
+      );
+
+      expect(result).toEqual(mockResult);
+      expect(notificationsService.unsubscribeFromTopic).toHaveBeenCalledWith(
+        'user-1',
+        dto,
+      );
+    });
+
+    it('should send Firebase notification', async () => {
+      const mockResult = {
+        success: true,
+        data: { messageId: 'msg-1', target: 'topic', topic: 'market-alerts' },
+      };
+      (
+        notificationsService.sendFirebaseNotification as jest.Mock
+      ).mockResolvedValue(mockResult);
+
+      const dto = {
+        topic: 'market-alerts',
+        title: 'Alert',
+        body: 'Hello',
+      };
+      const result = await controller.sendFirebaseNotification(dto);
+
+      expect(result).toEqual(mockResult);
+      expect(
+        notificationsService.sendFirebaseNotification,
+      ).toHaveBeenCalledWith(dto);
     });
   });
 });

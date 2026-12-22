@@ -3,6 +3,7 @@ import { NotificationsService } from './notifications.service';
 import { SupabaseService } from '../supabase/supabase.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsGateway } from './notifications.gateway';
+import { FirebaseService } from './firebase.service';
 import {
   NotFoundException,
   ForbiddenException,
@@ -15,6 +16,7 @@ describe('NotificationsService', () => {
   let supabaseMock: any;
   let prismaMock: any;
   let notificationsGatewayMock: any;
+  let firebaseServiceMock: any;
 
   beforeEach(async () => {
     clientMock = {
@@ -31,6 +33,15 @@ describe('NotificationsService', () => {
       emitNewNotification: jest.fn(),
     };
 
+    firebaseServiceMock = {
+      isConfigured: jest.fn().mockReturnValue(true),
+      subscribeToTopic: jest.fn(),
+      unsubscribeFromTopic: jest.fn(),
+      sendToToken: jest.fn(),
+      sendToTokens: jest.fn(),
+      sendToTopic: jest.fn(),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         NotificationsService,
@@ -45,6 +56,10 @@ describe('NotificationsService', () => {
         {
           provide: NotificationsGateway,
           useValue: notificationsGatewayMock,
+        },
+        {
+          provide: FirebaseService,
+          useValue: firebaseServiceMock,
         },
       ],
     }).compile();
@@ -322,6 +337,146 @@ describe('NotificationsService', () => {
       const result = await service.getUnreadCount('user-1');
 
       expect(result.count).toBe(7);
+    });
+  });
+
+  // ─── 7. Firebase Cloud Messaging (FCM) ──────────────────────────────────────
+
+  describe('registerFcmToken', () => {
+    it('should update user fcm_token in profiles', async () => {
+      const eqMock = jest.fn().mockResolvedValue({ error: null });
+      const updateMock = jest.fn().mockReturnValue({ eq: eqMock });
+      clientMock.from.mockReturnValue({ update: updateMock });
+
+      const result = await service.registerFcmToken('user-1', 'fcm-abc-123');
+
+      expect(result).toEqual({
+        success: true,
+        message: 'FCM token registered successfully',
+      });
+      expect(eqMock).toHaveBeenCalledWith('id', 'user-1');
+    });
+
+    it('should throw BadRequestException if token is empty', async () => {
+      await expect(service.registerFcmToken('user-1', '   ')).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+  });
+
+  describe('subscribeToTopic & unsubscribeFromTopic', () => {
+    it('should subscribe explicit token to topic', async () => {
+      firebaseServiceMock.subscribeToTopic.mockResolvedValue({
+        topic: 'market-alerts',
+        successCount: 1,
+        failureCount: 0,
+        errors: [],
+      });
+
+      const result = await service.subscribeToTopic('user-1', {
+        topic: 'market-alerts',
+        token: 'fcm-token-1',
+      });
+
+      expect(result.success).toBe(true);
+      expect(firebaseServiceMock.subscribeToTopic).toHaveBeenCalledWith(
+        ['fcm-token-1'],
+        'market-alerts',
+      );
+    });
+
+    it('should fall back to user stored fcm_token when no token is passed', async () => {
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        maybeSingle: jest.fn().mockResolvedValue({
+          data: { fcm_token: 'stored-fcm-token' },
+          error: null,
+        }),
+      });
+      firebaseServiceMock.unsubscribeFromTopic.mockResolvedValue({
+        topic: 'market-alerts',
+        successCount: 1,
+        failureCount: 0,
+        errors: [],
+      });
+
+      const result = await service.unsubscribeFromTopic('user-1', {
+        topic: 'market-alerts',
+      });
+
+      expect(result.success).toBe(true);
+      expect(firebaseServiceMock.unsubscribeFromTopic).toHaveBeenCalledWith(
+        ['stored-fcm-token'],
+        'market-alerts',
+      );
+    });
+  });
+
+  describe('sendFirebaseNotification', () => {
+    it('should throw BadRequestException if no target is specified', async () => {
+      await expect(
+        service.sendFirebaseNotification({
+          title: 'Hello',
+          body: 'World',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should send notification to topic', async () => {
+      firebaseServiceMock.sendToTopic.mockResolvedValue({
+        messageId: 'msg-1',
+        target: 'topic',
+        topic: 'market-alerts',
+      });
+
+      const result = await service.sendFirebaseNotification({
+        topic: 'market-alerts',
+        title: 'Price Update',
+        body: 'Rice prices updated',
+        data: { type: 'alert' },
+      });
+
+      expect(result).toEqual({
+        success: true,
+        data: {
+          messageId: 'msg-1',
+          target: 'topic',
+          topic: 'market-alerts',
+        },
+      });
+    });
+
+    it('should look up user fcm_token when userId is provided', async () => {
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        maybeSingle: jest.fn().mockResolvedValue({
+          data: { fcm_token: 'user-fcm-token' },
+          error: null,
+        }),
+      });
+      firebaseServiceMock.sendToToken.mockResolvedValue({
+        messageId: 'msg-2',
+        target: 'token',
+      });
+
+      const result = await service.sendFirebaseNotification({
+        userId: 'user-1',
+        title: 'Order Ready',
+        body: 'Pick up your order',
+      });
+
+      expect(result.success).toBe(true);
+      expect(firebaseServiceMock.sendToToken).toHaveBeenCalledWith(
+        'user-fcm-token',
+        {
+          title: 'Order Ready',
+          body: 'Pick up your order',
+          imageUrl: undefined,
+          data: undefined,
+        },
+      );
     });
   });
 });

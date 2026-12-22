@@ -1,8 +1,10 @@
 import {
   Controller,
   Get,
+  Post,
   Patch,
   Delete,
+  Body,
   Param,
   Query,
   UseGuards,
@@ -18,9 +20,17 @@ import {
   ApiParam,
 } from '@nestjs/swagger';
 import { NotificationsService } from './notifications.service';
-import { QueryNotificationDto } from './dto';
+import {
+  QueryNotificationDto,
+  RegisterFcmTokenDto,
+  TopicSubscriptionDto,
+  SendFirebaseNotificationDto,
+} from './dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { Role } from '@prisma/client';
 
 @ApiTags('Notifications')
 @ApiBearerAuth()
@@ -60,6 +70,80 @@ export class NotificationsController {
       success: true,
       count: result.count,
     };
+  }
+
+  // ─── Firebase Cloud Messaging (FCM) Endpoints ───────────────────────────────
+
+  @Post('fcm/token')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Register or update the authenticated user FCM device token',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'FCM token registered successfully.',
+  })
+  async registerFcmToken(
+    @CurrentUser() user: any,
+    @Body() dto: RegisterFcmTokenDto,
+  ) {
+    const { userId } = this.extractUser(user);
+    return this.notificationsService.registerFcmToken(userId, dto.token);
+  }
+
+  @Post('fcm/topics/subscribe')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Subscribe device token(s) to a Firebase topic',
+    description:
+      'Subscribes the provided token(s) — or the authenticated user stored fcm_token if omitted — to the specified Firebase topic.',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Subscribed to Firebase topic.',
+  })
+  async subscribeToTopic(
+    @CurrentUser() user: any,
+    @Body() dto: TopicSubscriptionDto,
+  ) {
+    const { userId } = this.extractUser(user);
+    return this.notificationsService.subscribeToTopic(userId, dto);
+  }
+
+  @Post('fcm/topics/unsubscribe')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Unsubscribe device token(s) from a Firebase topic',
+    description:
+      'Unsubscribes the provided token(s) — or the authenticated user stored fcm_token if omitted — from the specified Firebase topic.',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Unsubscribed from Firebase topic.',
+  })
+  async unsubscribeFromTopic(
+    @CurrentUser() user: any,
+    @Body() dto: TopicSubscriptionDto,
+  ) {
+    const { userId } = this.extractUser(user);
+    return this.notificationsService.unsubscribeFromTopic(userId, dto);
+  }
+
+  @Post('fcm/send')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Send a Firebase push notification (Admin only)',
+    description:
+      'Sends a push notification via Firebase Cloud Messaging to a topic, single token, list of tokens, or userId.',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Firebase notification sent successfully.',
+  })
+  async sendFirebaseNotification(@Body() dto: SendFirebaseNotificationDto) {
+    return this.notificationsService.sendFirebaseNotification(dto);
   }
 
   // ─── 2. PATCH /read-all (Must precede /:id/read) ────────────────────────────

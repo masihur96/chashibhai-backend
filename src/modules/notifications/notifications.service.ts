@@ -5,14 +5,18 @@ import {
   BadRequestException,
   InternalServerErrorException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsGateway } from './notifications.gateway';
+import { FirebaseService } from './firebase.service';
 import {
   SendNotificationDto,
   NotificationType,
   QueryNotificationDto,
+  TopicSubscriptionDto,
+  SendFirebaseNotificationDto,
 } from './dto';
 
 export interface FormattedNotification {
@@ -34,6 +38,7 @@ export class NotificationsService {
     private readonly supabaseService: SupabaseService,
     private readonly prisma: PrismaService,
     private readonly notificationsGateway: NotificationsGateway,
+    @Optional() private readonly firebaseService?: FirebaseService,
   ) {}
 
   /**
@@ -91,14 +96,198 @@ export class NotificationsService {
     metadata?: any,
   ) {
     try {
+      if (!this.firebaseService?.isConfigured()) {
+        this.logger.log(
+          `FCM push skipped (Firebase not configured) for token [${fcmToken.slice(0, 8)}...]: ${title}`,
+        );
+        return;
+      }
+
+      await this.firebaseService.sendToToken(fcmToken, {
+        title,
+        body: message,
+        data: metadata,
+      });
       this.logger.log(
-        `FCM push queued for token [${fcmToken.slice(0, 8)}...]: ${title}`,
+        `FCM push sent for token [${fcmToken.slice(0, 8)}...]: ${title}`,
       );
-      // If FIREBASE_SERVER_KEY or HTTP FCM is configured, deliver payload
-      // Handled gracefully without blocking core in-app notifications
     } catch (e: any) {
       this.logger.warn(`Failed to dispatch FCM push: ${e.message}`);
     }
+  }
+
+  // ─── Firebase Cloud Messaging (FCM) Token, Topics & Push ──────────────────
+
+  async registerFcmToken(userId: string, token: string) {
+    const trimmed = token?.trim();
+    if (!trimmed) {
+      throw new BadRequestException('FCM token cannot be empty');
+    }
+
+    const client = this.supabaseService.getAdminClient();
+    const { error } = await client
+      .from('profiles')
+      .update({ fcm_token: trimmed, updated_at: new Date().toISOString() })
+      .eq('id', userId);
+
+    if (error) {
+      this.logger.error(`Failed to save FCM token: ${error.message}`);
+      throw new InternalServerErrorException('Failed to register FCM token');
+    }
+
+    return {
+      success: true,
+      message: 'FCM token registered successfully',
+    };
+  }
+
+  private async resolveFcmTokens(
+    userId: string,
+    token?: string,
+    tokens?: string[],
+  ): Promise<string[]> {
+    const collected = new Set<string>();
+    if (token?.trim()) {
+      collected.add(token.trim());
+    }
+    if (Array.isArray(tokens)) {
+      for (const t of tokens) {
+        if (t?.trim()) collected.add(t.trim());
+      }
+    }
+
+    if (collected.size === 0) {
+      const client = this.supabaseService.getAdminClient();
+      const { data: profile, error } = await client
+        .from('profiles')
+        .select('fcm_token')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (error) {
+        throw new InternalServerErrorException(
+          `Failed to look up user FCM token: ${error.message}`,
+        );
+      }
+
+      if (profile?.fcm_token) {
+        collected.add(profile.fcm_token);
+      }
+    }
+
+    if (collected.size === 0) {
+      throw new BadRequestException(
+        'No FCM token provided and no fcm_token registered for this user',
+      );
+    }
+
+    return Array.from(collected);
+  }
+
+  async subscribeToTopic(userId: string, dto: TopicSubscriptionDto) {
+    if (!this.firebaseService) {
+      throw new InternalServerErrorException('FirebaseService is unavailable');
+    }
+    const tokens = await this.resolveFcmTokens(userId, dto.token, dto.tokens);
+    const result = await this.firebaseService.subscribeToTopic(
+      tokens,
+      dto.topic.trim(),
+    );
+    return {
+      success: true,
+      data: result,
+    };
+  }
+
+  async unsubscribeFromTopic(userId: string, dto: TopicSubscriptionDto) {
+    if (!this.firebaseService) {
+      throw new InternalServerErrorException('FirebaseService is unavailable');
+    }
+    const tokens = await this.resolveFcmTokens(userId, dto.token, dto.tokens);
+    const result = await this.firebaseService.unsubscribeFromTopic(
+      tokens,
+      dto.topic.trim(),
+    );
+    return {
+      success: true,
+      data: result,
+    };
+  }
+
+  async sendFirebaseNotification(dto: SendFirebaseNotificationDto) {
+    if (!this.firebaseService) {
+      throw new InternalServerErrorException('FirebaseService is unavailable');
+    }
+
+    const hasTopic = Boolean(dto.topic?.trim());
+    const hasToken = Boolean(dto.token?.trim());
+    const hasTokens = Array.isArray(dto.tokens) && dto.tokens.length > 0;
+    const hasUserId = Boolean(dto.userId?.trim());
+
+    if (!hasTopic && !hasToken && !hasTokens && !hasUserId) {
+      throw new BadRequestException(
+        'At least one target must be provided: topic, token, tokens, or userId',
+      );
+    }
+
+    const payload = {
+      title: dto.title.trim(),
+      body: dto.body.trim(),
+      imageUrl: dto.imageUrl?.trim(),
+      data: dto.data,
+    };
+
+    const results: any[] = [];
+
+    if (hasTopic) {
+      results.push(
+        await this.firebaseService.sendToTopic(dto.topic!.trim(), payload),
+      );
+    }
+
+    if (hasToken) {
+      results.push(
+        await this.firebaseService.sendToToken(dto.token!.trim(), payload),
+      );
+    }
+
+    if (hasTokens) {
+      const validTokens = dto.tokens!.map((t) => t.trim()).filter(Boolean);
+      if (validTokens.length > 0) {
+        results.push(
+          await this.firebaseService.sendToTokens(validTokens, payload),
+        );
+      }
+    }
+
+    if (hasUserId) {
+      const client = this.supabaseService.getAdminClient();
+      const { data: profile, error } = await client
+        .from('profiles')
+        .select('fcm_token')
+        .eq('id', dto.userId!.trim())
+        .maybeSingle();
+
+      if (error) {
+        throw new InternalServerErrorException(
+          `Failed to look up user FCM token: ${error.message}`,
+        );
+      }
+      if (!profile?.fcm_token) {
+        throw new NotFoundException(
+          `User ${dto.userId} does not have a registered FCM token`,
+        );
+      }
+
+      results.push(
+        await this.firebaseService.sendToToken(profile.fcm_token, payload),
+      );
+    }
+
+    return {
+      success: true,
+      data: results.length === 1 ? results[0] : results,
+    };
   }
 
   // ─── 1. Send Notification ───────────────────────────────────────────────────

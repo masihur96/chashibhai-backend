@@ -1,0 +1,338 @@
+{
+  "info": {
+    "name": "ChashiBhai - Firebase Notifications API",
+    "_postman_id": "b8c4e2d1-6f3a-4b9c-8e1d-9a2f7c5e3b10",
+    "description": "API collection for Firebase Cloud Messaging (FCM) topic subscriptions, device token registration, and push notifications in ChashiBhai Backend.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000",
+      "type": "string"
+    },
+    {
+      "key": "accessToken",
+      "value": "YOUR_JWT_ACCESS_TOKEN",
+      "type": "string"
+    },
+    {
+      "key": "adminAccessToken",
+      "value": "YOUR_ADMIN_JWT_ACCESS_TOKEN",
+      "type": "string"
+    },
+    {
+      "key": "fcmToken",
+      "value": "YOUR_DEVICE_FCM_TOKEN",
+      "type": "string"
+    },
+    {
+      "key": "topicName",
+      "value": "market-alerts",
+      "type": "string"
+    },
+    {
+      "key": "userId",
+      "value": "TARGET_USER_UUID",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "FCM Device & Topic Management",
+      "item": [
+        {
+          "name": "Register / Update My FCM Token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{fcmToken}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/fcm/token",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "notifications", "fcm", "token"]
+            },
+            "description": "Saves or updates the authenticated user's FCM device token in the profiles table."
+          },
+          "response": []
+        },
+        {
+          "name": "Subscribe Token(s) to Topic",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"topic\": \"{{topicName}}\",\n  \"token\": \"{{fcmToken}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/fcm/topics/subscribe",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "notifications", "fcm", "topics", "subscribe"]
+            },
+            "description": "Subscribes the given FCM token (or `tokens` array) to a Firebase topic. If `token` and `tokens` are omitted, uses the authenticated user's stored `fcm_token`."
+          },
+          "response": []
+        },
+        {
+          "name": "Subscribe My Stored Token to Topic",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"topic\": \"{{topicName}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/fcm/topics/subscribe",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "notifications", "fcm", "topics", "subscribe"]
+            },
+            "description": "Subscribes the authenticated user's stored `fcm_token` to the specified Firebase topic."
+          },
+          "response": []
+        },
+        {
+          "name": "Unsubscribe Token(s) from Topic",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"topic\": \"{{topicName}}\",\n  \"token\": \"{{fcmToken}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/fcm/topics/unsubscribe",
+              "host": ["{{baseUrl}}"],
+              "path": [
+                "api",
+                "v1",
+                "notifications",
+                "fcm",
+                "topics",
+                "unsubscribe"
+              ]
+            },
+            "description": "Unsubscribes the given FCM token (or the authenticated user's stored `fcm_token`) from a Firebase topic."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Send Firebase Notifications (Admin)",
+      "item": [
+        {
+          "name": "Send Notification to Topic",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"topic\": \"{{topicName}}\",\n  \"title\": \"Fresh Harvest Available\",\n  \"body\": \"New Boro Rice batch is now live in Bogura district.\",\n  \"data\": {\n    \"type\": \"promo\",\n    \"district\": \"Bogura\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/fcm/send",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "notifications", "fcm", "send"]
+            },
+            "description": "Broadcasts a push notification to all devices subscribed to the given Firebase topic (Admin JWT required)."
+          },
+          "response": []
+        },
+        {
+          "name": "Send Notification to Single Device Token",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{fcmToken}}\",\n  \"title\": \"Order Dispatched\",\n  \"body\": \"Your order #1234 is on the way.\",\n  \"data\": {\n    \"type\": \"order\",\n    \"orderId\": \"ord-1234\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/fcm/send",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "notifications", "fcm", "send"]
+            },
+            "description": "Sends a push notification directly to a specific FCM device token (Admin JWT required)."
+          },
+          "response": []
+        },
+        {
+          "name": "Send Notification to Multiple Tokens",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tokens\": [\"{{fcmToken}}\"],\n  \"title\": \"Flash Sale Alert\",\n  \"body\": \"10% off on verified seed lots today.\",\n  \"data\": {\n    \"type\": \"promo\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/fcm/send",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "notifications", "fcm", "send"]
+            },
+            "description": "Sends a multicast push notification to a list of FCM device tokens (Admin JWT required)."
+          },
+          "response": []
+        },
+        {
+          "name": "Send Notification to User ID",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"title\": \"Wallet Approved\",\n  \"body\": \"Your wallet top-up request has been approved.\",\n  \"data\": {\n    \"type\": \"payment\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/fcm/send",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "notifications", "fcm", "send"]
+            },
+            "description": "Looks up the target user's stored `fcm_token` from `profiles` and sends a push notification (Admin JWT required)."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "In-App Notifications",
+      "item": [
+        {
+          "name": "List My Notifications",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications?page=1&limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "notifications"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "20" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Unread Count",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/unread-count",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "notifications", "unread-count"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Mark All as Read",
+          "request": {
+            "method": "PATCH",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/read-all",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "notifications", "read-all"]
+            }
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}
