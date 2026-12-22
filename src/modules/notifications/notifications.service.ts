@@ -188,11 +188,14 @@ export class NotificationsService {
     if (!this.firebaseService) {
       throw new InternalServerErrorException('FirebaseService is unavailable');
     }
-    const tokens = await this.resolveFcmTokens(userId, dto.token, dto.tokens);
-    const result = await this.firebaseService.subscribeToTopic(
-      tokens,
-      dto.topic.trim(),
+    const targetUserId = dto.userId?.trim() || userId;
+    const topic = dto.topic?.trim() || targetUserId;
+    const tokens = await this.resolveFcmTokens(
+      targetUserId,
+      dto.token,
+      dto.tokens,
     );
+    const result = await this.firebaseService.subscribeToTopic(tokens, topic);
     return {
       success: true,
       data: result,
@@ -203,10 +206,16 @@ export class NotificationsService {
     if (!this.firebaseService) {
       throw new InternalServerErrorException('FirebaseService is unavailable');
     }
-    const tokens = await this.resolveFcmTokens(userId, dto.token, dto.tokens);
+    const targetUserId = dto.userId?.trim() || userId;
+    const topic = dto.topic?.trim() || targetUserId;
+    const tokens = await this.resolveFcmTokens(
+      targetUserId,
+      dto.token,
+      dto.tokens,
+    );
     const result = await this.firebaseService.unsubscribeFromTopic(
       tokens,
-      dto.topic.trim(),
+      topic,
     );
     return {
       success: true,

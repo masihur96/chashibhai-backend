@@ -98,7 +98,7 @@
           "response": []
         },
         {
-          "name": "Subscribe My Stored Token to Topic",
+          "name": "Subscribe My User ID as Topic",
           "request": {
             "method": "POST",
             "header": [
@@ -109,14 +109,44 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"topic\": \"{{topicName}}\"\n}"
+              "raw": "{\n  \"userId\": \"{{userId}}\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/api/v1/notifications/fcm/topics/subscribe",
               "host": ["{{baseUrl}}"],
               "path": ["api", "v1", "notifications", "fcm", "topics", "subscribe"]
             },
-            "description": "Subscribes the authenticated user's stored `fcm_token` to the specified Firebase topic."
+            "description": "Subscribes the user's stored `fcm_token` to a topic named after `userId` (or pass `{}` to use the authenticated user's ID and stored token)."
+          },
+          "response": []
+        },
+        {
+          "name": "Unsubscribe My User ID Topic",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/fcm/topics/unsubscribe",
+              "host": ["{{baseUrl}}"],
+              "path": [
+                "api",
+                "v1",
+                "notifications",
+                "fcm",
+                "topics",
+                "unsubscribe"
+              ]
+            },
+            "description": "Unsubscribes the user's stored `fcm_token` from the topic named after `userId` (or pass `{}` to use the authenticated user's ID)."
           },
           "response": []
         },
@@ -177,7 +207,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"topic\": \"{{topicName}}\",\n  \"title\": \"Fresh Harvest Available\",\n  \"body\": \"New Boro Rice batch is now live in Bogura district.\",\n  \"data\": {\n    \"type\": \"promo\",\n    \"district\": \"Bogura\"\n  }\n}"
+              "raw": "{\n  \"title\": \"Fresh Harvest Available 🌾\",\n  \"body\": \"New Boro Rice batch is now live in Bogura district.\",\n  \"topic\": \"{{userId}}\",\n  \"imageUrl\": \"https://example.com/banner.jpg\",\n  \"data\": {\n    \"type\": \"promo\",\n    \"productId\": \"prod-123\"\n  }\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/api/v1/notifications/fcm/send",

@@ -20,23 +20,32 @@ export class RegisterFcmTokenDto {
 }
 
 export class TopicSubscriptionDto {
-  @ApiProperty({
+  @ApiPropertyOptional({
     description:
-      'Firebase topic name (allowed characters: a-z, A-Z, 0-9, -, _, ., ~, %)',
-    example: 'market-alerts',
+      'Firebase topic name (defaults to the userId if omitted). Allowed characters: a-z, A-Z, 0-9, -, _, ., ~, %',
+    example: 'user-uuid',
   })
-  @IsNotEmpty()
+  @IsOptional()
   @IsString()
   @MaxLength(200)
   @Matches(/^[a-zA-Z0-9\-_.~%]+$/, {
     message:
       'Topic may only contain letters, numbers, and - _ . ~ % characters',
   })
-  topic!: string;
+  topic?: string;
 
   @ApiPropertyOptional({
     description:
-      'Single FCM device token. If omitted (along with tokens), the authenticated user stored fcm_token is used.',
+      'Target user UUID (defaults to authenticated user). Used as the topic name when topic is omitted, and to look up fcm_token when token/tokens are omitted.',
+    example: 'user-uuid',
+  })
+  @IsOptional()
+  @IsString()
+  userId?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Single FCM device token. If omitted (along with tokens), the user stored fcm_token is used.',
     example: 'dK9xYz...fcm-device-token',
   })
   @IsOptional()

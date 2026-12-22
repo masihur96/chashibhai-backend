@@ -94,9 +94,9 @@ export class NotificationsController {
   @Post('fcm/topics/subscribe')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Subscribe device token(s) to a Firebase topic',
+    summary: 'Subscribe device token(s) to a Firebase topic (defaults to userId)',
     description:
-      'Subscribes the provided token(s) — or the authenticated user stored fcm_token if omitted — to the specified Firebase topic.',
+      'Subscribes the provided token(s) — or the user stored fcm_token if omitted — to the specified Firebase topic. If topic is omitted, subscribes to a topic named after userId.',
   })
   @ApiResponse({
     status: HttpStatus.OK,
@@ -113,9 +113,10 @@ export class NotificationsController {
   @Post('fcm/topics/unsubscribe')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Unsubscribe device token(s) from a Firebase topic',
+    summary:
+      'Unsubscribe device token(s) from a Firebase topic (defaults to userId)',
     description:
-      'Unsubscribes the provided token(s) — or the authenticated user stored fcm_token if omitted — from the specified Firebase topic.',
+      'Unsubscribes the provided token(s) — or the user stored fcm_token if omitted — from the specified Firebase topic. If topic is omitted, unsubscribes from the topic named after userId.',
   })
   @ApiResponse({
     status: HttpStatus.OK,

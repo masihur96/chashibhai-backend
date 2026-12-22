@@ -411,6 +411,31 @@ describe('NotificationsService', () => {
         'market-alerts',
       );
     });
+
+    it('should default topic to userId when topic is omitted', async () => {
+      clientMock.from.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        maybeSingle: jest.fn().mockResolvedValue({
+          data: { fcm_token: 'stored-fcm-token' },
+          error: null,
+        }),
+      });
+      firebaseServiceMock.subscribeToTopic.mockResolvedValue({
+        topic: 'user-1',
+        successCount: 1,
+        failureCount: 0,
+        errors: [],
+      });
+
+      const result = await service.subscribeToTopic('user-1', {});
+
+      expect(result.success).toBe(true);
+      expect(firebaseServiceMock.subscribeToTopic).toHaveBeenCalledWith(
+        ['stored-fcm-token'],
+        'user-1',
+      );
+    });
   });
 
   describe('sendFirebaseNotification', () => {
