@@ -1,3 +1,2 @@
 export * from './send-notification.dto';
-export * from './query-notification.dto';
-export * from './firebase-notification.dto';
+export * from './register-fcm-token.dto';

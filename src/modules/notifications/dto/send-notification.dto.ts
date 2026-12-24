@@ -1,11 +1,12 @@
 import {
-  IsString,
   IsNotEmpty,
-  IsOptional,
-  IsIn,
-  MaxLength,
   IsObject,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export enum NotificationType {
@@ -17,8 +18,24 @@ export enum NotificationType {
 
 export class SendNotificationDto {
   @ApiProperty({
+    description: 'Target user UUID or Firebase topic name',
+    example: 'user-uuid-or-topic-name',
+  })
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsNotEmpty()
+  @IsString()
+  @MaxLength(200)
+  @Matches(/^[a-zA-Z0-9\-_.~%]+$/, {
+    message:
+      'receiver_uuid may only contain letters, numbers, and - _ . ~ % characters',
+  })
+  receiver_uuid!: string;
+
+  @ApiProperty({
     description: 'Notification title',
-    example: 'Order Dispatched 🚚',
+    example: 'Notification Title',
   })
   @IsNotEmpty()
   @IsString()
@@ -26,8 +43,8 @@ export class SendNotificationDto {
   title!: string;
 
   @ApiProperty({
-    description: 'Notification message body',
-    example: 'Your order #1234 has been dispatched by the farmer.',
+    description: 'Notification body message',
+    example: 'Notification Body Message',
   })
   @IsNotEmpty()
   @IsString()
@@ -35,21 +52,19 @@ export class SendNotificationDto {
   message!: string;
 
   @ApiPropertyOptional({
-    description: 'Notification category type',
-    enum: NotificationType,
-    default: NotificationType.ALERT,
-    example: NotificationType.ORDER,
-  })
-  @IsOptional()
-  @IsString()
-  @IsIn(['order', 'payment', 'alert', 'promo'])
-  type?: NotificationType = NotificationType.ALERT;
-
-  @ApiPropertyOptional({
-    description: 'Arbitrary structured metadata object',
-    example: { orderId: 'ord-uuid', trackingUrl: 'https://...' },
+    description:
+      'Optional custom key-value payload included in FCM data and stored in notification metadata',
+    example: { path: '/home', uuid: '123' },
   })
   @IsOptional()
   @IsObject()
-  metadata?: Record<string, any>;
+  additional_data?: Record<string, unknown>;
+
+  @ApiPropertyOptional({
+    description: 'Optional image URL to display in the push notification',
+    example: 'https://example.com/image.png',
+  })
+  @IsOptional()
+  @IsString()
+  image?: string;
 }

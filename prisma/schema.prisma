@@ -460,6 +460,18 @@ model Notification {
   @@map("notifications")
 }
 
+model FcmToken {
+  id          String   @id @default(uuid()) @db.Uuid
+  user_id     String   @db.Uuid
+  token       String   @unique
+  device_type String?
+  created_at  DateTime @default(now()) @db.Timestamptz
+  updated_at  DateTime @default(now()) @updatedAt @db.Timestamptz
+
+  @@index([user_id])
+  @@map("fcm_tokens")
+}
+
 // ১৬. Token Blacklist Model (Module 12 — Admin)
 model TokenBlacklist {
   id         String   @id @default(uuid()) @db.Uuid

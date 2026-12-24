@@ -1,8 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { UnauthorizedException } from '@nestjs/common';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { NotificationsController } from './notifications.controller';
 import { NotificationsService } from './notifications.service';
-import { UnauthorizedException } from '@nestjs/common';
-import { QueryNotificationDto } from './dto';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { DeviceType, RegisterFcmTokenDto, SendNotificationDto } from './dto';
 
 describe('NotificationsController', () => {
   let controller: NotificationsController;
@@ -12,15 +14,11 @@ describe('NotificationsController', () => {
 
   beforeEach(async () => {
     notificationsService = {
-      getUnreadCount: jest.fn(),
-      markAllAsRead: jest.fn(),
-      findAll: jest.fn(),
+      sendTopicNotification: jest.fn(),
+      sendTestNotification: jest.fn(),
+      registerToken: jest.fn(),
+      getMyNotifications: jest.fn(),
       markAsRead: jest.fn(),
-      delete: jest.fn(),
-      registerFcmToken: jest.fn(),
-      subscribeToTopic: jest.fn(),
-      unsubscribeFromTopic: jest.fn(),
-      sendFirebaseNotification: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -40,63 +38,146 @@ describe('NotificationsController', () => {
     expect(controller).toBeDefined();
   });
 
-  describe('GET /unread-count', () => {
-    it('should return unread count for user', async () => {
-      (notificationsService.getUnreadCount as jest.Mock).mockResolvedValue({
-        count: 5,
-      });
+  describe('Auth guard metadata', () => {
+    it('should keep POST /send and POST /send-test public', () => {
+      const classGuards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        NotificationsController,
+      );
+      const sendGuards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        NotificationsController.prototype.sendNotification,
+      );
+      const sendTestGuards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        NotificationsController.prototype.sendTestNotification,
+      );
 
-      const result = await controller.getUnreadCount({ sub: 'user-1' });
+      expect(classGuards).toBeUndefined();
+      expect(sendGuards).toBeUndefined();
+      expect(sendTestGuards).toBeUndefined();
+    });
 
-      expect(result).toEqual({ success: true, count: 5 });
-      expect(notificationsService.getUnreadCount).toHaveBeenCalledWith(
+    it('should require JwtAuthGuard on fcm-token, GET /, and PATCH /:id/read', () => {
+      for (const handler of [
+        NotificationsController.prototype.registerToken,
+        NotificationsController.prototype.getMyNotifications,
+        NotificationsController.prototype.markAsRead,
+      ]) {
+        const guards = Reflect.getMetadata(GUARDS_METADATA, handler);
+        expect(guards).toContain(JwtAuthGuard);
+      }
+    });
+  });
+
+  describe('POST /send', () => {
+    it('should send notification via topic', async () => {
+      const dto: SendNotificationDto = {
+        receiver_uuid: 'market-alerts',
+        title: 'Price Alert',
+        message: 'Boro rice price updated',
+        additional_data: { path: '/home', uuid: '123' },
+        image: 'https://example.com/image.png',
+      };
+      const mockResult = {
+        success: true,
+        message: 'Notification sent successfully',
+        data: { messageId: 'msg-1', target: 'topic', topic: 'market-alerts' },
+      };
+      (
+        notificationsService.sendTopicNotification as jest.Mock
+      ).mockResolvedValue(mockResult);
+
+      const result = await controller.sendNotification(dto);
+
+      expect(result).toEqual(mockResult);
+      expect(notificationsService.sendTopicNotification).toHaveBeenCalledWith(
+        dto,
+      );
+    });
+  });
+
+  describe('POST /send-test', () => {
+    it('should send public test notification', async () => {
+      const mockResult = {
+        success: true,
+        message: 'Test notification sent successfully',
+        data: { messageId: 'msg-test', target: 'topic', topic: 'test' },
+      };
+      (
+        notificationsService.sendTestNotification as jest.Mock
+      ).mockResolvedValue(mockResult);
+
+      const result = await controller.sendTestNotification();
+
+      expect(result).toEqual(mockResult);
+      expect(notificationsService.sendTestNotification).toHaveBeenCalled();
+    });
+  });
+
+  describe('POST /fcm-token', () => {
+    it('should register FCM token and subscribe to topics', async () => {
+      const dto: RegisterFcmTokenDto = {
+        token: 'fcm-token-1',
+        deviceType: DeviceType.ANDROID,
+        topics: ['market-alerts'],
+      };
+      const mockResult = {
+        success: true,
+        message: 'FCM token registered and subscribed to topics successfully',
+        data: {
+          userId: 'user-1',
+          tokenRegistered: true,
+          tokenCount: 1,
+          topics: ['user-1', 'all', 'farmer', 'market-alerts'],
+          subscriptions: [],
+        },
+      };
+      (notificationsService.registerToken as jest.Mock).mockResolvedValue(
+        mockResult,
+      );
+
+      const result = await controller.registerToken(
+        { sub: 'user-1', role: 'farmer' },
+        dto,
+      );
+
+      expect(result).toEqual(mockResult);
+      expect(notificationsService.registerToken).toHaveBeenCalledWith(
         'user-1',
+        dto,
+        'farmer',
       );
     });
 
-    it('should throw UnauthorizedException if no user in token', async () => {
-      await expect(controller.getUnreadCount({})).rejects.toThrow(
+    it('should throw UnauthorizedException if user identifier is missing', async () => {
+      await expect(controller.registerToken({}, {})).rejects.toThrow(
         UnauthorizedException,
       );
     });
   });
 
-  describe('PATCH /read-all', () => {
-    it('should mark all user notifications as read', async () => {
+  describe('GET /', () => {
+    it('should return notification history for logged-in user', async () => {
       const mockResult = {
         success: true,
-        message: 'All notifications marked as read successfully',
+        data: [{ id: 'notif-1', title: 'Order update', isRead: false }],
       };
-      (notificationsService.markAllAsRead as jest.Mock).mockResolvedValue(
+      (notificationsService.getMyNotifications as jest.Mock).mockResolvedValue(
         mockResult,
       );
 
-      const result = await controller.markAllAsRead({ sub: 'user-1' });
+      const result = await controller.getMyNotifications({ sub: 'user-1' });
 
       expect(result).toEqual(mockResult);
-      expect(notificationsService.markAllAsRead).toHaveBeenCalledWith('user-1');
-    });
-  });
-
-  describe('GET / (findAll)', () => {
-    it('should return paginated user notifications', async () => {
-      const query: QueryNotificationDto = { page: 1, limit: 10 };
-      const mockResult = {
-        data: [{ id: 'notif-1', title: 'Order update', isRead: false }],
-        meta: { page: 1, limit: 10, total: 1, totalPages: 1 },
-      };
-      (notificationsService.findAll as jest.Mock).mockResolvedValue(mockResult);
-
-      const result = await controller.findAll({ sub: 'user-1' }, query);
-
-      expect(result).toEqual({
-        success: true,
-        data: mockResult.data,
-        meta: mockResult.meta,
-      });
-      expect(notificationsService.findAll).toHaveBeenCalledWith(
+      expect(notificationsService.getMyNotifications).toHaveBeenCalledWith(
         'user-1',
-        query,
+      );
+    });
+
+    it('should throw UnauthorizedException if no user in token', async () => {
+      await expect(controller.getMyNotifications({})).rejects.toThrow(
+        UnauthorizedException,
       );
     });
   });
@@ -118,104 +199,6 @@ describe('NotificationsController', () => {
         'notif-1',
         'user-1',
       );
-    });
-  });
-
-  describe('DELETE /:id', () => {
-    it('should delete a notification', async () => {
-      const mockResult = {
-        success: true,
-        message: 'Notification deleted successfully',
-      };
-      (notificationsService.delete as jest.Mock).mockResolvedValue(mockResult);
-
-      const result = await controller.delete('notif-1', { sub: 'user-1' });
-
-      expect(result).toEqual(mockResult);
-      expect(notificationsService.delete).toHaveBeenCalledWith(
-        'notif-1',
-        'user-1',
-      );
-    });
-  });
-
-  describe('FCM endpoints', () => {
-    it('should register FCM token for user', async () => {
-      const mockResult = {
-        success: true,
-        message: 'FCM token registered successfully',
-      };
-      (notificationsService.registerFcmToken as jest.Mock).mockResolvedValue(
-        mockResult,
-      );
-
-      const result = await controller.registerFcmToken(
-        { sub: 'user-1' },
-        { token: 'fcm-token-1' },
-      );
-
-      expect(result).toEqual(mockResult);
-      expect(notificationsService.registerFcmToken).toHaveBeenCalledWith(
-        'user-1',
-        'fcm-token-1',
-      );
-    });
-
-    it('should subscribe to topic', async () => {
-      const mockResult = { success: true, data: { topic: 'market-alerts' } };
-      (notificationsService.subscribeToTopic as jest.Mock).mockResolvedValue(
-        mockResult,
-      );
-
-      const dto = { topic: 'market-alerts', token: 'fcm-token-1' };
-      const result = await controller.subscribeToTopic({ sub: 'user-1' }, dto);
-
-      expect(result).toEqual(mockResult);
-      expect(notificationsService.subscribeToTopic).toHaveBeenCalledWith(
-        'user-1',
-        dto,
-      );
-    });
-
-    it('should unsubscribe from topic', async () => {
-      const mockResult = { success: true, data: { topic: 'market-alerts' } };
-      (
-        notificationsService.unsubscribeFromTopic as jest.Mock
-      ).mockResolvedValue(mockResult);
-
-      const dto = { topic: 'market-alerts', token: 'fcm-token-1' };
-      const result = await controller.unsubscribeFromTopic(
-        { sub: 'user-1' },
-        dto,
-      );
-
-      expect(result).toEqual(mockResult);
-      expect(notificationsService.unsubscribeFromTopic).toHaveBeenCalledWith(
-        'user-1',
-        dto,
-      );
-    });
-
-    it('should send Firebase notification', async () => {
-      const mockResult = {
-        success: true,
-        data: { messageId: 'msg-1', target: 'topic', topic: 'market-alerts' },
-      };
-      (
-        notificationsService.sendFirebaseNotification as jest.Mock
-      ).mockResolvedValue(mockResult);
-
-      const dto = {
-        topic: 'market-alerts',
-        title: 'Alert',
-        body: 'Hello',
-      };
-      const result = await controller.sendFirebaseNotification(dto);
-
-      expect(result).toEqual(mockResult);
-      expect(
-        notificationsService.sendFirebaseNotification,
-      ).toHaveBeenCalledWith(dto);
     });
   });
 });

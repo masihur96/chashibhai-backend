@@ -12,11 +12,9 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsGateway } from './notifications.gateway';
 import { FirebaseService } from './firebase.service';
 import {
-  SendNotificationDto,
   NotificationType,
-  QueryNotificationDto,
-  TopicSubscriptionDto,
-  SendFirebaseNotificationDto,
+  RegisterFcmTokenDto,
+  SendNotificationDto,
 } from './dto';
 
 export interface FormattedNotification {
@@ -26,9 +24,39 @@ export interface FormattedNotification {
   message: string;
   type: string;
   isRead: boolean;
-  metadata: any;
+  metadata: Record<string, unknown>;
   createdAt: string;
 }
+
+interface NotificationRow {
+  id: string;
+  user_id: string;
+  title: string;
+  message: string;
+  type?: string | null;
+  is_read?: boolean | null;
+  metadata?: Record<string, unknown> | null;
+  created_at: string;
+}
+
+interface ProfileRow {
+  id: string;
+  role?: string | null;
+  district?: string | null;
+  fcm_token?: string | null;
+}
+
+interface FcmTokenRow {
+  token?: string | null;
+}
+
+interface PostgrestErrorLike {
+  code?: string;
+  message?: string;
+}
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Injectable()
 export class NotificationsService {
@@ -41,10 +69,7 @@ export class NotificationsService {
     @Optional() private readonly firebaseService?: FirebaseService,
   ) {}
 
-  /**
-   * Helper to format raw database notification row
-   */
-  private formatNotification(raw: any): FormattedNotification {
+  private formatNotification(raw: NotificationRow): FormattedNotification {
     return {
       id: raw.id,
       userId: raw.user_id,
@@ -57,9 +82,6 @@ export class NotificationsService {
     };
   }
 
-  /**
-   * Helper to sanitize notification type into one of: 'order', 'payment', 'alert', 'promo'
-   */
   private normalizeType(type?: string): string {
     if (!type) return 'alert';
     const lower = type.toLowerCase();
@@ -86,220 +108,453 @@ export class NotificationsService {
     return 'alert';
   }
 
-  /**
-   * Push notification dispatcher via FCM (if user has an fcm_token)
-   */
-  private async triggerFcmPush(
-    fcmToken: string,
-    title: string,
-    message: string,
-    metadata?: any,
-  ) {
-    try {
-      if (!this.firebaseService?.isConfigured()) {
-        this.logger.log(
-          `FCM push skipped (Firebase not configured) for token [${fcmToken.slice(0, 8)}...]: ${title}`,
-        );
-        return;
-      }
-
-      await this.firebaseService.sendToToken(fcmToken, {
-        title,
-        body: message,
-        data: metadata,
-      });
-      this.logger.log(
-        `FCM push sent for token [${fcmToken.slice(0, 8)}...]: ${title}`,
-      );
-    } catch (e: any) {
-      this.logger.warn(`Failed to dispatch FCM push: ${e.message}`);
-    }
+  private isMissingTableError(error: PostgrestErrorLike | null): boolean {
+    if (!error) return false;
+    const msg = String(error.message ?? '');
+    return (
+      error.code === '42P01' ||
+      error.code === 'PGRST205' ||
+      /fcm_tokens.*(does not exist|schema cache)/i.test(msg)
+    );
   }
 
-  // ─── Firebase Cloud Messaging (FCM) Token, Topics & Push ──────────────────
-
-  async registerFcmToken(userId: string, token: string) {
-    const trimmed = token?.trim();
-    if (!trimmed) {
-      throw new BadRequestException('FCM token cannot be empty');
-    }
-
-    const client = this.supabaseService.getAdminClient();
-    const { error } = await client
-      .from('profiles')
-      .update({ fcm_token: trimmed, updated_at: new Date().toISOString() })
-      .eq('id', userId);
-
-    if (error) {
-      this.logger.error(`Failed to save FCM token: ${error.message}`);
-      throw new InternalServerErrorException('Failed to register FCM token');
-    }
-
-    return {
-      success: true,
-      message: 'FCM token registered successfully',
-    };
+  private formatTopicSegment(value: string): string {
+    return value
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9\-_.~%]+/g, '_')
+      .replace(/^_+|_+$/g, '');
   }
 
-  private async resolveFcmTokens(
+  private buildAutoTopics(
     userId: string,
-    token?: string,
-    tokens?: string[],
-  ): Promise<string[]> {
-    const collected = new Set<string>();
-    if (token?.trim()) {
-      collected.add(token.trim());
+    profile: { role?: string | null; district?: string | null },
+    extraTopics?: string[],
+  ): string[] {
+    const topicSet = new Set<string>();
+    topicSet.add(userId);
+    topicSet.add('all');
+
+    if (profile.role) {
+      const roleTopic = this.formatTopicSegment(profile.role);
+      if (roleTopic) topicSet.add(roleTopic);
     }
-    if (Array.isArray(tokens)) {
-      for (const t of tokens) {
-        if (t?.trim()) collected.add(t.trim());
+
+    if (profile.district) {
+      const districtTopic = this.formatTopicSegment(profile.district);
+      if (districtTopic) topicSet.add(`district_${districtTopic}`);
+    }
+
+    if (Array.isArray(extraTopics)) {
+      for (const rawTopic of extraTopics) {
+        const clean = rawTopic?.trim();
+        if (clean) topicSet.add(clean);
       }
     }
 
-    if (collected.size === 0) {
-      const client = this.supabaseService.getAdminClient();
-      const { data: profile, error } = await client
-        .from('profiles')
-        .select('fcm_token')
-        .eq('id', userId)
-        .maybeSingle();
+    return Array.from(topicSet);
+  }
 
-      if (error) {
+  /**
+   * Collect all unique FCM tokens for a user from `fcm_tokens` and `profiles.fcm_token`.
+   */
+  private async getStoredTokens(
+    userId: string,
+    knownProfileToken?: string | null,
+  ): Promise<string[]> {
+    const client = this.supabaseService.getAdminClient();
+    const collected = new Set<string>();
+
+    const tokenRes = await client
+      .from('fcm_tokens')
+      .select('token')
+      .eq('user_id', userId);
+    const tokenRows = tokenRes.data as FcmTokenRow[] | null;
+    const tokenErr = tokenRes.error as PostgrestErrorLike | null;
+
+    if (tokenErr) {
+      if (this.isMissingTableError(tokenErr)) {
+        this.logger.warn(
+          'fcm_tokens table not found; falling back to profiles.fcm_token. Please apply the fcm_tokens migration.',
+        );
+      } else {
         throw new InternalServerErrorException(
-          `Failed to look up user FCM token: ${error.message}`,
+          `Failed to load user FCM tokens: ${tokenErr.message}`,
         );
       }
-
-      if (profile?.fcm_token) {
-        collected.add(profile.fcm_token);
+    } else if (Array.isArray(tokenRows)) {
+      for (const row of tokenRows) {
+        const t = typeof row?.token === 'string' ? row.token.trim() : '';
+        if (t) collected.add(t);
       }
     }
 
-    if (collected.size === 0) {
-      throw new BadRequestException(
-        'No FCM token provided and no fcm_token registered for this user',
+    if (knownProfileToken !== undefined) {
+      const trimmed = knownProfileToken?.trim();
+      if (trimmed) collected.add(trimmed);
+      return Array.from(collected);
+    }
+
+    const profileRes = await client
+      .from('profiles')
+      .select('fcm_token')
+      .eq('id', userId)
+      .maybeSingle();
+    const profile = profileRes.data as Pick<ProfileRow, 'fcm_token'> | null;
+    const profileErr = profileRes.error as PostgrestErrorLike | null;
+
+    if (profileErr) {
+      throw new InternalServerErrorException(
+        `Failed to look up user FCM token: ${profileErr.message}`,
       );
+    }
+
+    const legacyToken =
+      typeof profile?.fcm_token === 'string' ? profile.fcm_token.trim() : '';
+    if (legacyToken) {
+      collected.add(legacyToken);
     }
 
     return Array.from(collected);
   }
 
-  async subscribeToTopic(userId: string, dto: TopicSubscriptionDto) {
-    if (!this.firebaseService) {
-      throw new InternalServerErrorException('FirebaseService is unavailable');
+  private async saveNotificationRecord(
+    userId: string,
+    title: string,
+    message: string,
+    type: string,
+    metadata: Record<string, unknown>,
+  ): Promise<FormattedNotification> {
+    const client = this.supabaseService.getAdminClient();
+
+    const insertRes = await client
+      .from('notifications')
+      .insert({
+        user_id: userId,
+        title,
+        message,
+        type,
+        is_read: false,
+        metadata,
+        created_at: new Date().toISOString(),
+      })
+      .select('*')
+      .single();
+    const inserted = insertRes.data as NotificationRow | null;
+    const error = insertRes.error;
+
+    if (error || !inserted) {
+      this.logger.error(
+        `Failed to store notification for user ${userId}`,
+        error,
+      );
+      throw new InternalServerErrorException('Failed to create notification');
     }
-    const targetUserId = dto.userId?.trim() || userId;
-    const topic = dto.topic?.trim() || targetUserId;
-    const tokens = await this.resolveFcmTokens(
-      targetUserId,
-      dto.token,
-      dto.tokens,
-    );
-    const result = await this.firebaseService.subscribeToTopic(tokens, topic);
-    return {
-      success: true,
-      data: result,
-    };
+
+    const formatted = this.formatNotification(inserted);
+    this.notificationsGateway.emitNewNotification(userId, formatted);
+    return formatted;
   }
 
-  async unsubscribeFromTopic(userId: string, dto: TopicSubscriptionDto) {
-    if (!this.firebaseService) {
-      throw new InternalServerErrorException('FirebaseService is unavailable');
-    }
-    const targetUserId = dto.userId?.trim() || userId;
-    const topic = dto.topic?.trim() || targetUserId;
-    const tokens = await this.resolveFcmTokens(
-      targetUserId,
-      dto.token,
-      dto.tokens,
-    );
-    const result = await this.firebaseService.unsubscribeFromTopic(
-      tokens,
-      topic,
-    );
-    return {
-      success: true,
-      data: result,
-    };
-  }
+  // ─── 1. POST /notifications/send (Topic + Optional User DB History) ─────────
 
-  async sendFirebaseNotification(dto: SendFirebaseNotificationDto) {
+  async sendTopicNotification(dto: SendNotificationDto) {
     if (!this.firebaseService) {
       throw new InternalServerErrorException('FirebaseService is unavailable');
     }
 
-    const hasTopic = Boolean(dto.topic?.trim());
-    const hasToken = Boolean(dto.token?.trim());
-    const hasTokens = Array.isArray(dto.tokens) && dto.tokens.length > 0;
-    const hasUserId = Boolean(dto.userId?.trim());
+    const topic = dto.receiver_uuid?.trim();
+    const title = dto.title?.trim();
+    const message = dto.message?.trim();
+    const image = dto.image?.trim() || undefined;
 
-    if (!hasTopic && !hasToken && !hasTokens && !hasUserId) {
+    if (!topic || !title || !message) {
       throw new BadRequestException(
-        'At least one target must be provided: topic, token, tokens, or userId',
+        'receiver_uuid, title, and message are required',
       );
     }
 
-    const payload = {
-      title: dto.title.trim(),
-      body: dto.body.trim(),
-      imageUrl: dto.imageUrl?.trim(),
-      data: dto.data,
-    };
+    const fcmResult = await this.firebaseService.sendToTopic(topic, {
+      title,
+      body: message,
+      imageUrl: image,
+      data: dto.additional_data,
+    });
 
-    const results: any[] = [];
-
-    if (hasTopic) {
-      results.push(
-        await this.firebaseService.sendToTopic(dto.topic!.trim(), payload),
-      );
-    }
-
-    if (hasToken) {
-      results.push(
-        await this.firebaseService.sendToToken(dto.token!.trim(), payload),
-      );
-    }
-
-    if (hasTokens) {
-      const validTokens = dto.tokens!.map((t) => t.trim()).filter(Boolean);
-      if (validTokens.length > 0) {
-        results.push(
-          await this.firebaseService.sendToTokens(validTokens, payload),
-        );
-      }
-    }
-
-    if (hasUserId) {
+    let savedNotification: FormattedNotification | undefined;
+    if (UUID_REGEX.test(topic)) {
       const client = this.supabaseService.getAdminClient();
-      const { data: profile, error } = await client
+      const profileRes = await client
         .from('profiles')
-        .select('fcm_token')
-        .eq('id', dto.userId!.trim())
+        .select('id')
+        .eq('id', topic)
         .maybeSingle();
+      const profile = profileRes.data;
+      const profileErr = profileRes.error;
 
-      if (error) {
-        throw new InternalServerErrorException(
-          `Failed to look up user FCM token: ${error.message}`,
+      if (profileErr) {
+        this.logger.warn(
+          `Could not verify profile for receiver_uuid ${topic}: ${profileErr.message}`,
+        );
+      } else if (profile) {
+        const metadata: Record<string, unknown> = {
+          ...(dto.additional_data ?? {}),
+          ...(image ? { image } : {}),
+        };
+        const rawType = dto.additional_data?.type;
+        const type = this.normalizeType(
+          typeof rawType === 'string' ? rawType : undefined,
+        );
+        savedNotification = await this.saveNotificationRecord(
+          topic,
+          title,
+          message,
+          type,
+          metadata,
         );
       }
-      if (!profile?.fcm_token) {
-        throw new NotFoundException(
-          `User ${dto.userId} does not have a registered FCM token`,
-        );
+    }
+
+    return {
+      success: true,
+      message: 'Notification sent successfully',
+      data: {
+        ...fcmResult,
+        ...(savedNotification ? { notification: savedNotification } : {}),
+      },
+    };
+  }
+
+  // ─── 2. POST /notifications/send-test (Public Test Push) ────────────────────
+
+  async sendTestNotification() {
+    if (!this.firebaseService) {
+      throw new InternalServerErrorException('FirebaseService is unavailable');
+    }
+
+    const result = await this.firebaseService.sendToTopic('test', {
+      title: 'Test Notification',
+      body: 'This is a test notification from ChashiBhai Backend!',
+      data: {
+        type: 'alert',
+        test: 'true',
+        timestamp: new Date().toISOString(),
+      },
+    });
+
+    return {
+      success: true,
+      message: 'Test notification sent successfully',
+      data: result,
+    };
+  }
+
+  // ─── 3. POST /notifications/fcm-token (Register & Subscribe Topics) ────────
+
+  async registerToken(
+    authUserId: string,
+    dto: RegisterFcmTokenDto,
+    authRole?: string,
+  ) {
+    const targetUserId = dto.userId?.trim() || authUserId;
+
+    if (targetUserId !== authUserId && authRole?.toLowerCase() !== 'admin') {
+      throw new ForbiddenException(
+        'Access denied: You can only register FCM tokens for your own account',
+      );
+    }
+
+    const client = this.supabaseService.getAdminClient();
+    const profileRes = await client
+      .from('profiles')
+      .select('id, role, district, fcm_token')
+      .eq('id', targetUserId)
+      .maybeSingle();
+    const profile = profileRes.data as ProfileRow | null;
+    const profileErr = profileRes.error as PostgrestErrorLike | null;
+
+    if (profileErr) {
+      this.logger.error(
+        `Failed to fetch profile for ${targetUserId}: ${profileErr.message}`,
+      );
+      throw new InternalServerErrorException('Failed to fetch user profile');
+    }
+
+    if (!profile) {
+      throw new NotFoundException(`User with ID "${targetUserId}" not found`);
+    }
+
+    const trimmedToken = dto.token?.trim();
+    let tokensToSubscribe: string[];
+
+    if (trimmedToken) {
+      const now = new Date().toISOString();
+
+      const upsertRes = await client.from('fcm_tokens').upsert(
+        {
+          user_id: targetUserId,
+          token: trimmedToken,
+          device_type: dto.deviceType ?? null,
+          updated_at: now,
+        },
+        { onConflict: 'token' },
+      );
+      const upsertErr = upsertRes.error as PostgrestErrorLike | null;
+
+      if (upsertErr) {
+        if (this.isMissingTableError(upsertErr)) {
+          this.logger.warn(
+            'fcm_tokens table not found; storing token only in profiles.fcm_token. Please apply the fcm_tokens migration.',
+          );
+        } else {
+          this.logger.error(`Failed to upsert FCM token: ${upsertErr.message}`);
+          throw new InternalServerErrorException(
+            'Failed to register FCM token',
+          );
+        }
       }
 
-      results.push(
-        await this.firebaseService.sendToToken(profile.fcm_token, payload),
+      const profileUpdateRes = await client
+        .from('profiles')
+        .update({ fcm_token: trimmedToken, updated_at: now })
+        .eq('id', targetUserId);
+      const profileUpdateErr =
+        profileUpdateRes.error as PostgrestErrorLike | null;
+
+      if (profileUpdateErr) {
+        this.logger.error(
+          `Failed to update profiles.fcm_token: ${profileUpdateErr.message}`,
+        );
+        throw new InternalServerErrorException('Failed to register FCM token');
+      }
+
+      tokensToSubscribe = [trimmedToken];
+    } else {
+      tokensToSubscribe = await this.getStoredTokens(
+        targetUserId,
+        profile.fcm_token ?? null,
+      );
+
+      if (tokensToSubscribe.length === 0) {
+        throw new BadRequestException(
+          'No FCM token provided and no existing FCM tokens found for this user',
+        );
+      }
+    }
+
+    const topics = this.buildAutoTopics(targetUserId, profile, dto.topics);
+
+    if (!this.firebaseService?.isConfigured()) {
+      this.logger.warn(
+        `Firebase not configured; skipping topic subscription for user ${targetUserId}`,
+      );
+      return {
+        success: true,
+        message: trimmedToken
+          ? 'FCM token registered (Firebase not configured; topic subscription skipped)'
+          : 'Topic subscription skipped (Firebase not configured)',
+        data: {
+          userId: targetUserId,
+          tokenRegistered: Boolean(trimmedToken),
+          tokenCount: tokensToSubscribe.length,
+          topics,
+          subscriptions: [],
+          firebaseConfigured: false,
+        },
+      };
+    }
+
+    const subscriptions = await Promise.all(
+      topics.map((topic) =>
+        this.firebaseService!.subscribeToTopic(tokensToSubscribe, topic),
+      ),
+    );
+
+    return {
+      success: true,
+      message: trimmedToken
+        ? 'FCM token registered and subscribed to topics successfully'
+        : 'Topic subscriptions updated for all existing tokens',
+      data: {
+        userId: targetUserId,
+        tokenRegistered: Boolean(trimmedToken),
+        tokenCount: tokensToSubscribe.length,
+        topics,
+        subscriptions,
+      },
+    };
+  }
+
+  // ─── 4. GET /notifications (History for Logged-in User) ────────────────────
+
+  async getMyNotifications(userId: string) {
+    const client = this.supabaseService.getAdminClient();
+
+    const res = await client
+      .from('notifications')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false });
+    const rows = res.data as NotificationRow[] | null;
+
+    if (res.error) {
+      this.logger.error(
+        `Failed to list notifications for ${userId}`,
+        res.error,
+      );
+      throw new InternalServerErrorException(
+        'Failed to retrieve notifications',
       );
     }
 
     return {
       success: true,
-      data: results.length === 1 ? results[0] : results,
+      data: (rows || []).map((row) => this.formatNotification(row)),
     };
   }
 
-  // ─── 1. Send Notification ───────────────────────────────────────────────────
+  // ─── 5. PATCH /notifications/:id/read (Mark Notification as Read) ───────────
+
+  async markAsRead(id: string, userId: string): Promise<FormattedNotification> {
+    const client = this.supabaseService.getAdminClient();
+
+    const notifRes = await client
+      .from('notifications')
+      .select('*')
+      .eq('id', id)
+      .single();
+    const notification = notifRes.data as NotificationRow | null;
+
+    if (notifRes.error || !notification) {
+      throw new NotFoundException(`Notification with ID "${id}" not found`);
+    }
+
+    if (notification.user_id !== userId) {
+      throw new ForbiddenException(
+        'Access denied: You do not own this notification',
+      );
+    }
+
+    const updateRes = await client
+      .from('notifications')
+      .update({ is_read: true })
+      .eq('id', id)
+      .select('*')
+      .single();
+    const updated = updateRes.data as NotificationRow | null;
+
+    if (updateRes.error || !updated) {
+      this.logger.error(
+        `Failed to mark notification ${id} as read`,
+        updateRes.error,
+      );
+      throw new InternalServerErrorException('Failed to update notification');
+    }
+
+    return this.formatNotification(updated);
+  }
+
+  // ─── Internal Notification Dispatch (Used by Domain Modules) ────────────────
 
   async send(
     userId: string,
@@ -307,7 +562,7 @@ export class NotificationsService {
       title: string;
       message: string;
       type?: NotificationType | string;
-      metadata?: any;
+      metadata?: Record<string, unknown>;
     },
   ): Promise<FormattedNotification> {
     const title = payload.title?.trim();
@@ -321,49 +576,36 @@ export class NotificationsService {
       );
     }
 
-    const client = this.supabaseService.getAdminClient();
+    const formatted = await this.saveNotificationRecord(
+      userId,
+      title,
+      message,
+      type,
+      metadata,
+    );
 
-    // 1. Insert notification into Supabase database
-    const { data: inserted, error } = await client
-      .from('notifications')
-      .insert({
-        user_id: userId,
-        title,
-        message,
-        type,
-        is_read: false,
-        metadata,
-        created_at: new Date().toISOString(),
-      })
-      .select('*')
-      .single();
-
-    if (error || !inserted) {
-      this.logger.error(
-        `Failed to store notification for user ${userId}`,
-        error,
-      );
-      throw new InternalServerErrorException('Failed to create notification');
-    }
-
-    const formatted = this.formatNotification(inserted);
-
-    // 2. Realtime Socket.IO emission to user's private room: user-{userId}
-    this.notificationsGateway.emitNewNotification(userId, formatted);
-
-    // 3. Optional FCM push if user has an fcm_token in profiles
-    try {
-      const { data: profile } = await client
-        .from('profiles')
-        .select('fcm_token')
-        .eq('id', userId)
-        .maybeSingle();
-
-      if (profile?.fcm_token) {
-        await this.triggerFcmPush(profile.fcm_token, title, message, metadata);
+    if (this.firebaseService?.isConfigured()) {
+      try {
+        const tokens = await this.getStoredTokens(userId);
+        if (tokens.length === 1) {
+          await this.firebaseService.sendToToken(tokens[0], {
+            title,
+            body: message,
+            data: metadata,
+          });
+        } else if (tokens.length > 1) {
+          await this.firebaseService.sendToTokens(tokens, {
+            title,
+            body: message,
+            data: metadata,
+          });
+        }
+      } catch (e: unknown) {
+        const errMsg = e instanceof Error ? e.message : String(e);
+        this.logger.warn(
+          `Failed to dispatch FCM push for user ${userId}: ${errMsg}`,
+        );
       }
-    } catch (e: any) {
-      this.logger.warn(`Could not check fcm_token: ${e.message}`);
     }
 
     return formatted;
@@ -371,23 +613,23 @@ export class NotificationsService {
 
   /**
    * Backwards-compatible alias for existing modules
-   * (e.g. OrdersService, DemandsService, GroupsService, ReviewsService)
+   * (e.g. OrdersService, DemandsService, GroupsService, ReviewsService, WalletService, EscrowService, BidsService, AdminService)
    */
   async sendNotification(
     userId: string,
     title: string,
     message: string,
-    dataOrType?: any,
-    metadata?: any,
+    dataOrType?: string | Record<string, unknown>,
+    metadata?: Record<string, unknown>,
   ) {
     let type = 'alert';
-    let meta = metadata ?? {};
+    let meta: Record<string, unknown> = metadata ?? {};
 
     if (typeof dataOrType === 'string') {
       type = dataOrType;
     } else if (typeof dataOrType === 'object' && dataOrType !== null) {
       meta = dataOrType;
-      if (dataOrType.type) {
+      if (typeof dataOrType.type === 'string') {
         type = dataOrType.type;
       }
     }
@@ -398,182 +640,5 @@ export class NotificationsService {
       type,
       metadata: meta,
     });
-  }
-
-  // ─── 2. List Notifications (Paginated) ──────────────────────────────────────
-
-  async findAll(userId: string, query?: QueryNotificationDto) {
-    const client = this.supabaseService.getAdminClient();
-
-    let dbQuery = client
-      .from('notifications')
-      .select('*', { count: 'exact' })
-      .eq('user_id', userId);
-
-    if (query?.isRead !== undefined) {
-      dbQuery = dbQuery.eq('is_read', query.isRead);
-    }
-
-    if (query?.type && query.type !== 'all') {
-      dbQuery = dbQuery.eq('type', query.type);
-    }
-
-    const page = query?.page && query.page > 0 ? query.page : 1;
-    const limit = query?.limit && query.limit > 0 ? query.limit : 20;
-    const from = (page - 1) * limit;
-    const to = from + limit - 1;
-
-    dbQuery = dbQuery.order('created_at', { ascending: false }).range(from, to);
-
-    const { data, count, error } = await dbQuery;
-
-    if (error) {
-      this.logger.error(`Failed to list notifications for ${userId}`, error);
-      throw new InternalServerErrorException(
-        'Failed to retrieve notifications',
-      );
-    }
-
-    const total = count ?? (data?.length || 0);
-    const totalPages = Math.ceil(total / limit);
-
-    return {
-      data: (data || []).map((row) => this.formatNotification(row)),
-      meta: {
-        page,
-        limit,
-        total,
-        totalPages,
-      },
-    };
-  }
-
-  // ─── 3. Mark Single Notification as Read ────────────────────────────────────
-
-  async markAsRead(id: string, userId: string): Promise<FormattedNotification> {
-    const client = this.supabaseService.getAdminClient();
-
-    // 1. Fetch notification
-    const { data: notification, error: notifErr } = await client
-      .from('notifications')
-      .select('*')
-      .eq('id', id)
-      .single();
-
-    if (notifErr || !notification) {
-      throw new NotFoundException(`Notification with ID "${id}" not found`);
-    }
-
-    // 2. Validate ownership
-    if (notification.user_id !== userId) {
-      throw new ForbiddenException(
-        'Access denied: You do not own this notification',
-      );
-    }
-
-    // 3. Update is_read = true
-    const { data: updated, error: updateErr } = await client
-      .from('notifications')
-      .update({ is_read: true })
-      .eq('id', id)
-      .select('*')
-      .single();
-
-    if (updateErr || !updated) {
-      this.logger.error(`Failed to mark notification ${id} as read`, updateErr);
-      throw new InternalServerErrorException('Failed to update notification');
-    }
-
-    return this.formatNotification(updated);
-  }
-
-  // ─── 4. Mark All Notifications as Read ──────────────────────────────────────
-
-  async markAllAsRead(
-    userId: string,
-  ): Promise<{ success: boolean; message: string }> {
-    const client = this.supabaseService.getAdminClient();
-
-    const { error } = await client
-      .from('notifications')
-      .update({ is_read: true })
-      .eq('user_id', userId)
-      .eq('is_read', false);
-
-    if (error) {
-      this.logger.error(
-        `Failed to mark all notifications as read for ${userId}`,
-        error,
-      );
-      throw new InternalServerErrorException('Failed to update notifications');
-    }
-
-    return {
-      success: true,
-      message: 'All notifications marked as read successfully',
-    };
-  }
-
-  // ─── 5. Delete Notification ─────────────────────────────────────────────────
-
-  async delete(
-    id: string,
-    userId: string,
-  ): Promise<{ success: boolean; message: string }> {
-    const client = this.supabaseService.getAdminClient();
-
-    // 1. Verify existence and ownership
-    const { data: notification, error: notifErr } = await client
-      .from('notifications')
-      .select('id, user_id')
-      .eq('id', id)
-      .single();
-
-    if (notifErr || !notification) {
-      throw new NotFoundException(`Notification with ID "${id}" not found`);
-    }
-
-    if (notification.user_id !== userId) {
-      throw new ForbiddenException(
-        'Access denied: You do not own this notification',
-      );
-    }
-
-    // 2. Delete row
-    const { error: delErr } = await client
-      .from('notifications')
-      .delete()
-      .eq('id', id);
-
-    if (delErr) {
-      this.logger.error(`Failed to delete notification ${id}`, delErr);
-      throw new InternalServerErrorException('Failed to delete notification');
-    }
-
-    return {
-      success: true,
-      message: 'Notification deleted successfully',
-    };
-  }
-
-  // ─── 6. Unread Notification Count ───────────────────────────────────────────
-
-  async getUnreadCount(userId: string): Promise<{ count: number }> {
-    const client = this.supabaseService.getAdminClient();
-
-    const { count, error } = await client
-      .from('notifications')
-      .select('*', { count: 'exact', head: true })
-      .eq('user_id', userId)
-      .eq('is_read', false);
-
-    if (error) {
-      this.logger.error(`Failed to get unread count for ${userId}`, error);
-      throw new InternalServerErrorException(
-        'Failed to count unread notifications',
-      );
-    }
-
-    return { count: count ?? 0 };
   }
 }

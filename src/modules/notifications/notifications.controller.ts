@@ -3,10 +3,8 @@ import {
   Get,
   Post,
   Patch,
-  Delete,
   Body,
   Param,
-  Query,
   UseGuards,
   UnauthorizedException,
   HttpCode,
@@ -20,23 +18,26 @@ import {
   ApiParam,
 } from '@nestjs/swagger';
 import { NotificationsService } from './notifications.service';
-import {
-  QueryNotificationDto,
-  RegisterFcmTokenDto,
-  TopicSubscriptionDto,
-  SendFirebaseNotificationDto,
-} from './dto';
+import { RegisterFcmTokenDto, SendNotificationDto } from './dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 
+interface AuthenticatedUser {
+  supabaseId?: string;
+  sub?: string;
+  id?: string;
+  role?: string;
+}
+
 @ApiTags('Notifications')
-@ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
 @Controller('notifications')
 export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
 
-  private extractUser(user: any): { userId: string; role?: string } {
+  private extractUser(user?: AuthenticatedUser): {
+    userId: string;
+    role?: string;
+  } {
     const userId = user?.supabaseId || user?.sub || user?.id;
     if (!userId) {
       throw new UnauthorizedException('User identifier not found in token');
@@ -44,131 +45,56 @@ export class NotificationsController {
     return { userId, role: user?.role };
   }
 
-  // ─── 1. GET /unread-count (Must precede /:id) ───────────────────────────────
-
-  @Get('unread-count')
-  @ApiOperation({
-    summary: 'Get total unread notifications count for authenticated user',
-  })
+  @Post('send')
+  @ApiOperation({ summary: 'Send a notification via topic' })
   @ApiResponse({
-    status: HttpStatus.OK,
-    description: 'Unread notification count.',
-    schema: {
-      example: {
-        success: true,
-        count: 4,
-      },
-    },
+    status: HttpStatus.CREATED,
+    description: 'Notification sent successfully.',
   })
-  async getUnreadCount(@CurrentUser() user: any) {
-    const { userId } = this.extractUser(user);
-    const result = await this.notificationsService.getUnreadCount(userId);
-    return {
-      success: true,
-      count: result.count,
-    };
+  async sendNotification(@Body() dto: SendNotificationDto) {
+    return this.notificationsService.sendTopicNotification(dto);
   }
 
-  // ─── Firebase Cloud Messaging (FCM) Endpoints ───────────────────────────────
+  @Post('send-test')
+  @ApiOperation({ summary: 'Send a test notification (Public)' })
+  @ApiResponse({
+    status: HttpStatus.CREATED,
+    description: 'Test notification sent successfully.',
+  })
+  async sendTestNotification() {
+    return this.notificationsService.sendTestNotification();
+  }
 
-  @Post('fcm/token')
-  @HttpCode(HttpStatus.OK)
+  @Post('fcm-token')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({
-    summary: 'Register or update the authenticated user FCM device token',
+    summary:
+      'Register FCM token and subscribe to topics (User, Role, District, etc.)',
+    description:
+      'Registers the device token and subscribes the user to relevant topics. If no token is provided, it updates subscriptions for all existing tokens of the user.',
   })
   @ApiResponse({
-    status: HttpStatus.OK,
-    description: 'FCM token registered successfully.',
+    status: HttpStatus.CREATED,
+    description: 'FCM token registered and topics subscribed.',
   })
-  async registerFcmToken(
-    @CurrentUser() user: any,
+  async registerToken(
+    @CurrentUser() user: AuthenticatedUser,
     @Body() dto: RegisterFcmTokenDto,
   ) {
-    const { userId } = this.extractUser(user);
-    return this.notificationsService.registerFcmToken(userId, dto.token);
+    const { userId, role } = this.extractUser(user);
+    return this.notificationsService.registerToken(userId, dto, role);
   }
-
-  @Post('fcm/topics/subscribe')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({
-    summary: 'Subscribe device token(s) to a Firebase topic (defaults to userId)',
-    description:
-      'Subscribes the provided token(s) — or the user stored fcm_token if omitted — to the specified Firebase topic. If topic is omitted, subscribes to a topic named after userId.',
-  })
-  @ApiResponse({
-    status: HttpStatus.OK,
-    description: 'Subscribed to Firebase topic.',
-  })
-  async subscribeToTopic(
-    @CurrentUser() user: any,
-    @Body() dto: TopicSubscriptionDto,
-  ) {
-    const { userId } = this.extractUser(user);
-    return this.notificationsService.subscribeToTopic(userId, dto);
-  }
-
-  @Post('fcm/topics/unsubscribe')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({
-    summary:
-      'Unsubscribe device token(s) from a Firebase topic (defaults to userId)',
-    description:
-      'Unsubscribes the provided token(s) — or the user stored fcm_token if omitted — from the specified Firebase topic. If topic is omitted, unsubscribes from the topic named after userId.',
-  })
-  @ApiResponse({
-    status: HttpStatus.OK,
-    description: 'Unsubscribed from Firebase topic.',
-  })
-  async unsubscribeFromTopic(
-    @CurrentUser() user: any,
-    @Body() dto: TopicSubscriptionDto,
-  ) {
-    const { userId } = this.extractUser(user);
-    return this.notificationsService.unsubscribeFromTopic(userId, dto);
-  }
-
-  @Post('fcm/send')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({
-    summary: 'Send a Firebase push notification',
-    description:
-      'Sends a push notification via Firebase Cloud Messaging to a topic, single token, list of tokens, or userId. Accessible to any authenticated user (Farmer, Buyer, Admin).',
-  })
-  @ApiResponse({
-    status: HttpStatus.OK,
-    description: 'Firebase notification sent successfully.',
-  })
-  async sendFirebaseNotification(@Body() dto: SendFirebaseNotificationDto) {
-    return this.notificationsService.sendFirebaseNotification(dto);
-  }
-
-  // ─── 2. PATCH /read-all (Must precede /:id/read) ────────────────────────────
-
-  @Patch('read-all')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({
-    summary: 'Mark all notifications as read for authenticated user',
-  })
-  @ApiResponse({
-    status: HttpStatus.OK,
-    description: 'All notifications marked as read.',
-  })
-  async markAllAsRead(@CurrentUser() user: any) {
-    const { userId } = this.extractUser(user);
-    const result = await this.notificationsService.markAllAsRead(userId);
-    return result;
-  }
-
-  // ─── 3. GET / (List notifications, paginated) ───────────────────────────────
 
   @Get()
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({
-    summary:
-      'List notifications for authenticated user with filters and pagination',
+    summary: 'Get notification history for the logged-in user',
   })
   @ApiResponse({
     status: HttpStatus.OK,
-    description: 'Paginated user notifications.',
+    description: 'Notification history for the logged-in user.',
     schema: {
       example: {
         success: true,
@@ -176,7 +102,7 @@ export class NotificationsController {
           {
             id: 'notif-uuid',
             userId: 'user-uuid',
-            title: 'Order Delivered 📦',
+            title: 'Order Delivered',
             message: 'Your order #123 has been confirmed delivered.',
             type: 'order',
             isRead: false,
@@ -184,60 +110,33 @@ export class NotificationsController {
             createdAt: '2026-11-20T10:00:00Z',
           },
         ],
-        meta: {
-          page: 1,
-          limit: 20,
-          total: 1,
-          totalPages: 1,
-        },
       },
     },
   })
-  async findAll(
-    @CurrentUser() user: any,
-    @Query() query: QueryNotificationDto,
-  ) {
+  async getMyNotifications(@CurrentUser() user: AuthenticatedUser) {
     const { userId } = this.extractUser(user);
-    const result = await this.notificationsService.findAll(userId, query);
-    return {
-      success: true,
-      data: result.data,
-      meta: result.meta,
-    };
+    return this.notificationsService.getMyNotifications(userId);
   }
 
-  // ─── 4. PATCH /:id/read (Mark single notification as read) ──────────────────
-
   @Patch(':id/read')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Mark a specific notification as read' })
+  @ApiOperation({ summary: 'Mark a notification as read' })
   @ApiParam({ name: 'id', description: 'Notification UUID' })
   @ApiResponse({
     status: HttpStatus.OK,
     description: 'Notification marked as read.',
   })
-  async markAsRead(@Param('id') id: string, @CurrentUser() user: any) {
+  async markAsRead(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
     const { userId } = this.extractUser(user);
     const notification = await this.notificationsService.markAsRead(id, userId);
     return {
       success: true,
       data: notification,
     };
-  }
-
-  // ─── 5. DELETE /:id (Delete notification) ───────────────────────────────────
-
-  @Delete(':id')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Delete a notification' })
-  @ApiParam({ name: 'id', description: 'Notification UUID' })
-  @ApiResponse({
-    status: HttpStatus.OK,
-    description: 'Notification deleted successfully.',
-  })
-  async delete(@Param('id') id: string, @CurrentUser() user: any) {
-    const { userId } = this.extractUser(user);
-    const result = await this.notificationsService.delete(id, userId);
-    return result;
   }
 }
