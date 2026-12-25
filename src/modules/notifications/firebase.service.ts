@@ -1,9 +1,11 @@
+import { existsSync, readFileSync } from 'fs';
 import {
   BadRequestException,
   Injectable,
   InternalServerErrorException,
   Logger,
   OnModuleInit,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -38,35 +40,161 @@ interface FirebaseErrorLike {
 export class FirebaseService implements OnModuleInit {
   private readonly logger = new Logger(FirebaseService.name);
   private configured = false;
+  private initError?: string;
 
-  constructor(private readonly configService: ConfigService) {}
+  constructor(@Optional() private readonly configService?: ConfigService) {}
 
   onModuleInit() {
     this.initializeFirebase();
   }
 
+  private getEnvValue(key: string): string | undefined {
+    const value = this.configService?.get<string>(key) ?? process.env[key];
+    if (typeof value !== 'string') return undefined;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+
+  private stripOuterQuotes(value: string): string {
+    const trimmed = value.trim();
+    if (
+      trimmed.length >= 2 &&
+      ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+        (trimmed.startsWith("'") && trimmed.endsWith("'")))
+    ) {
+      return trimmed.slice(1, -1);
+    }
+    return value.replace(/^[ \t]+|[ \t]+$/g, '');
+  }
+
+  private normalizePrivateKey(rawKey: string): string {
+    return this.stripOuterQuotes(rawKey)
+      .replace(/\\\\n/g, '\n')
+      .replace(/\\n/g, '\n')
+      .replace(/\r\n/g, '\n');
+  }
+
+  private escapeControlNewlinesInJsonStrings(input: string): string {
+    let result = '';
+    let inString = false;
+    let escaped = false;
+
+    for (let i = 0; i < input.length; i++) {
+      const ch = input[i];
+      if (inString) {
+        if (escaped) {
+          result += ch;
+          escaped = false;
+        } else if (ch === '\\') {
+          result += ch;
+          escaped = true;
+        } else if (ch === '"') {
+          result += ch;
+          inString = false;
+        } else if (ch === '\n') {
+          result += '\\n';
+        } else if (ch === '\r') {
+          continue;
+        } else {
+          result += ch;
+        }
+      } else {
+        if (ch === '"') {
+          inString = true;
+        }
+        result += ch;
+      }
+    }
+
+    return result;
+  }
+
+  private tryParseJsonObject(raw: string): RawServiceAccount | null {
+    const tryParse = (candidate: string): RawServiceAccount | null => {
+      try {
+        const parsed: unknown = JSON.parse(candidate);
+        if (typeof parsed === 'string') {
+          const inner: unknown = JSON.parse(parsed);
+          if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+            return inner;
+          }
+          return null;
+        }
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    };
+
+    return (
+      tryParse(raw) ?? tryParse(this.escapeControlNewlinesInJsonStrings(raw))
+    );
+  }
+
+  private parseServiceAccountJson(rawValue: string): RawServiceAccount {
+    const unquoted = this.stripOuterQuotes(rawValue);
+
+    let parsed: RawServiceAccount | null = null;
+    if (
+      unquoted.length > 0 &&
+      unquoted.length < 1024 &&
+      !unquoted.startsWith('{') &&
+      existsSync(unquoted)
+    ) {
+      const fileContents = readFileSync(unquoted, 'utf8');
+      parsed = this.tryParseJsonObject(fileContents);
+    }
+
+    if (!parsed) {
+      parsed =
+        this.tryParseJsonObject(rawValue) ?? this.tryParseJsonObject(unquoted);
+    }
+
+    if (!parsed && !/^[\s{[]/.test(unquoted)) {
+      const decoded = Buffer.from(unquoted, 'base64').toString('utf8');
+      parsed = this.tryParseJsonObject(decoded);
+    }
+
+    if (!parsed) {
+      throw new Error(
+        'Invalid FIREBASE_SERVICE_ACCOUNT_JSON: expected valid JSON, base64-encoded JSON, or a readable JSON file path',
+      );
+    }
+
+    if (typeof parsed.private_key === 'string') {
+      parsed.private_key = this.normalizePrivateKey(parsed.private_key);
+    }
+    if (typeof parsed.privateKey === 'string') {
+      parsed.privateKey = this.normalizePrivateKey(parsed.privateKey);
+    }
+
+    return parsed;
+  }
+
   private initializeFirebase() {
+    this.initError = undefined;
+
     if (getApps().length > 0) {
       this.configured = true;
       return;
     }
 
-    const serviceAccountJson = this.configService.get<string>(
+    const serviceAccountJson = this.getEnvValue(
       'FIREBASE_SERVICE_ACCOUNT_JSON',
     );
-    const projectId = this.configService.get<string>('FIREBASE_PROJECT_ID');
-    const clientEmail = this.configService.get<string>('FIREBASE_CLIENT_EMAIL');
-    const privateKey = this.configService.get<string>('FIREBASE_PRIVATE_KEY');
-    const googleAppCreds = this.configService.get<string>(
+    const projectIdRaw = this.getEnvValue('FIREBASE_PROJECT_ID');
+    const clientEmailRaw = this.getEnvValue('FIREBASE_CLIENT_EMAIL');
+    const privateKeyRaw = this.getEnvValue('FIREBASE_PRIVATE_KEY');
+    const googleAppCredsRaw = this.getEnvValue(
       'GOOGLE_APPLICATION_CREDENTIALS',
     );
 
     try {
       if (serviceAccountJson) {
-        const parsed = JSON.parse(serviceAccountJson) as RawServiceAccount;
-        if (typeof parsed.private_key === 'string') {
-          parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
-        }
+        const parsed = this.parseServiceAccountJson(serviceAccountJson);
         initializeApp({
           credential: cert(parsed),
         });
@@ -77,12 +205,16 @@ export class FirebaseService implements OnModuleInit {
         return;
       }
 
-      if (projectId && clientEmail && privateKey) {
+      if (projectIdRaw && clientEmailRaw && privateKeyRaw) {
+        const projectId = this.stripOuterQuotes(projectIdRaw).trim();
+        const clientEmail = this.stripOuterQuotes(clientEmailRaw).trim();
+        const privateKey = this.normalizePrivateKey(privateKeyRaw);
+
         initializeApp({
           credential: cert({
             projectId,
             clientEmail,
-            privateKey: privateKey.replace(/\\n/g, '\n'),
+            privateKey,
           }),
         });
         this.configured = true;
@@ -92,9 +224,12 @@ export class FirebaseService implements OnModuleInit {
         return;
       }
 
-      if (googleAppCreds) {
+      if (googleAppCredsRaw) {
+        const credsPath = this.stripOuterQuotes(googleAppCredsRaw);
         initializeApp({
-          credential: applicationDefault(),
+          credential: existsSync(credsPath)
+            ? cert(credsPath)
+            : applicationDefault(),
         });
         this.configured = true;
         this.logger.log(
@@ -103,11 +238,22 @@ export class FirebaseService implements OnModuleInit {
         return;
       }
 
+      const missingIndividual = [
+        !projectIdRaw ? 'FIREBASE_PROJECT_ID' : null,
+        !clientEmailRaw ? 'FIREBASE_CLIENT_EMAIL' : null,
+        !privateKeyRaw ? 'FIREBASE_PRIVATE_KEY' : null,
+      ].filter((v): v is string => v !== null);
+
+      if (missingIndividual.length > 0 && missingIndividual.length < 3) {
+        this.initError = `Missing environment variable(s): ${missingIndividual.join(', ')}`;
+      }
+
       this.logger.warn(
         'Firebase credentials not configured. Set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY (or FIREBASE_SERVICE_ACCOUNT_JSON) to enable FCM.',
       );
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : String(error);
+      this.initError = msg;
       this.logger.error(`Failed to initialize Firebase Admin SDK: ${msg}`);
       this.configured = false;
     }
@@ -119,6 +265,11 @@ export class FirebaseService implements OnModuleInit {
 
   private ensureConfigured() {
     if (!this.isConfigured()) {
+      if (this.initError) {
+        throw new ServiceUnavailableException(
+          `Firebase is not configured (${this.initError}). Please verify FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY (or FIREBASE_SERVICE_ACCOUNT_JSON) in your environment.`,
+        );
+      }
       throw new ServiceUnavailableException(
         'Firebase is not configured. Please set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY (or FIREBASE_SERVICE_ACCOUNT_JSON) in your environment.',
       );
