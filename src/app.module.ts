@@ -21,6 +21,7 @@ import { WalletModule } from './modules/wallet/wallet.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { SupabaseModule } from './modules/supabase/supabase.module';
 import { UploadModule } from './modules/upload/upload.module';
+import { AdvertisementsModule } from './modules/advertisements/advertisements.module';
 
 @Module({
   imports: [
@@ -47,6 +48,7 @@ import { UploadModule } from './modules/upload/upload.module';
     ReviewsModule,
     WalletModule,
     AdminModule,
+    AdvertisementsModule,
     PrismaModule,
   ],
   controllers: [AppController],

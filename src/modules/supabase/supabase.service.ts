@@ -279,4 +279,35 @@ export class SupabaseService {
       throw new InternalServerErrorException('Failed to upload demand image');
     }
   }
+
+  /** Upload an advertisement banner to the 'advertisement-banners' bucket; returns public URL. */
+  async uploadAdvertisementBanner(
+    file: Express.Multer.File,
+    adId?: string,
+  ): Promise<string> {
+    return this.uploadFileWithCustomId(
+      adId || randomUUID(),
+      file,
+      'advertisement-banners',
+      'banners',
+    );
+  }
+
+  /** Delete an advertisement banner from Supabase storage (best-effort). */
+  async deleteAdvertisementBanner(bannerUrl: string): Promise<void> {
+    try {
+      const marker = '/object/public/';
+      const idx = bannerUrl.indexOf(marker);
+      if (idx === -1) return;
+      const afterPublic = bannerUrl.slice(idx + marker.length);
+      const slashIdx = afterPublic.indexOf('/');
+      if (slashIdx === -1) return;
+      const bucket = afterPublic.slice(0, slashIdx);
+      const filePath = afterPublic.slice(slashIdx + 1);
+      if (!bucket || !filePath) return;
+      await this.adminClient.storage.from(bucket).remove([filePath]);
+    } catch (error) {
+      this.logger.warn('Error deleting advertisement banner', error);
+    }
+  }
 }
