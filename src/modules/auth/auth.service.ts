@@ -21,6 +21,7 @@ import { RefreshDto } from './dto/refresh.dto';
 import { KycDto } from './dto/kyc.dto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { excludeSoftDeleted } from '../../common/soft-delete/soft-delete.helper';
+import { formatUserProfile } from '../users/users.service';
 
 interface AuthUserRecord {
   id: string;
@@ -236,12 +237,7 @@ export class AuthService {
   private async fetchProfileForAuth(userId: string) {
     const client = this.supabaseService.getAdminClient();
     const { data: profile, error: profileError } = await excludeSoftDeleted(
-      client
-        .from('profiles')
-        .select(
-          'id, name, phone, role, is_verified, is_banned, nid_verified, wallet_balance, avatar_url',
-        )
-        .eq('id', userId),
+      client.from('profiles').select('*').eq('id', userId),
     ).single();
 
     if (profileError || !profile) {
@@ -326,6 +322,12 @@ export class AuthService {
       { onConflict: 'id' },
     );
 
+    const { data: createdProfile } = await client
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .single();
+
     return {
       userId,
       authUser: {
@@ -334,6 +336,20 @@ export class AuthService {
         email: authData.user.email ?? '',
       } as AuthUserRecord,
       profileRole,
+      profile:
+        createdProfile ??
+        ({
+          id: userId,
+          name: params.name,
+          phone: params.normalizedPhone,
+          role: profileRole,
+          is_verified: false,
+          nid_verified: false,
+          wallet_balance: 0,
+          is_banned: false,
+          rating: 0,
+          rating_count: 0,
+        } as Record<string, any>),
     };
   }
 
@@ -399,17 +415,11 @@ export class AuthService {
             requiresRegistration: false,
             accessToken,
             refreshToken,
-            user: {
-              id: profile.id,
-              name: profile.name,
+            user: formatUserProfile({
+              ...profile,
               phone:
                 profile.phone ?? existing.authUser.phone ?? normalizedPhone,
-              role: profile.role,
-              isVerified: Boolean(profile.is_verified),
-              nidVerified: Boolean(profile.nid_verified),
-              walletBalance: Number(profile.wallet_balance ?? 0),
-              avatarUrl: profile.avatar_url ?? null,
-            },
+            }),
           },
         },
       };
@@ -464,16 +474,7 @@ export class AuthService {
             requiresRegistration: false,
             accessToken,
             refreshToken,
-            user: {
-              id: created.userId,
-              name: trimmedName!,
-              phone: normalizedPhone,
-              role: created.profileRole,
-              isVerified: false,
-              nidVerified: false,
-              walletBalance: 0,
-              avatarUrl: null,
-            },
+            user: formatUserProfile(created.profile),
           },
         },
       };
@@ -514,12 +515,7 @@ export class AuthService {
         data: {
           accessToken,
           refreshToken,
-          user: {
-            id: created.userId,
-            name: dto.name.trim(),
-            role: dto.role,
-            isVerified: false,
-          },
+          user: formatUserProfile(created.profile),
         },
       };
     });
@@ -552,15 +548,7 @@ export class AuthService {
       data: {
         accessToken,
         refreshToken,
-        user: {
-          id: profile.id,
-          name: profile.name,
-          role: profile.role,
-          isVerified: profile.is_verified,
-          nidVerified: profile.nid_verified,
-          walletBalance: profile.wallet_balance,
-          avatarUrl: profile.avatar_url,
-        },
+        user: formatUserProfile(profile),
       },
     };
   }
@@ -604,7 +592,7 @@ export class AuthService {
     // Fetch profile for role
     const { data: profile } = await client
       .from('profiles')
-      .select('role, name, is_verified')
+      .select('*')
       .eq('id', data.user.id)
       .single();
 
@@ -618,12 +606,15 @@ export class AuthService {
       data: {
         accessToken,
         refreshToken,
-        user: {
-          id: data.user.id,
-          name: profile?.name,
-          role: profile?.role,
-          isVerified: profile?.is_verified,
-        },
+        user: formatUserProfile(
+          profile ?? {
+            id: data.user.id,
+            name: data.user.user_metadata?.name ?? '',
+            phone: data.user.phone ?? phone,
+            role: 'buyer',
+            is_verified: true,
+          },
+        ),
       },
     };
   }
@@ -685,9 +676,16 @@ export class AuthService {
       throw new InternalServerErrorException('Failed to save KYC data');
     }
 
+    const { data: updatedProfile } = await client
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .single();
+
     return {
       success: true,
       message: 'KYC documents submitted. Verification in progress.',
+      ...(updatedProfile ? { data: formatUserProfile(updatedProfile) } : {}),
     };
   }
 

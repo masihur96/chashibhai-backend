@@ -18,20 +18,60 @@ import {
 export interface UserProfileResponse {
   id: string;
   name: string;
-  phone: string | null;
   role: string;
-  rating: number;
-  ratingCount: number;
-  walletBalance: number;
   isVerified: boolean;
   nidVerified: boolean;
+  walletBalance: number;
+  createdAt: string | null;
+  updatedAt: string | null;
+  phone: string | null;
+  avatarUrl: string | null;
+  nidNumber: string | null;
+  nidFrontUrl: string | null;
+  nidBackUrl: string | null;
+  isBanned: boolean;
+  rating: number;
+  ratingCount: number;
   district: string | null;
-  address: string | null;
+  fcmToken: string | null;
+  deletedAt: string | null;
   latitude: number | null;
   longitude: number | null;
-  avatarUrl: string | null;
-  createdAt?: string | null;
-  updatedAt?: string | null;
+  address: string | null;
+}
+
+export function formatUserProfile(profile: any): UserProfileResponse | null {
+  if (!profile) return null;
+  return {
+    id: profile.id,
+    name: profile.name,
+    role: profile.role,
+    isVerified: Boolean(profile.is_verified),
+    nidVerified: Boolean(profile.nid_verified),
+    walletBalance: Number(profile.wallet_balance ?? 0),
+    createdAt: profile.created_at ?? null,
+    updatedAt: profile.updated_at ?? null,
+    phone: profile.phone ?? null,
+    avatarUrl: profile.avatar_url ?? null,
+    nidNumber: profile.nid_number ?? null,
+    nidFrontUrl: profile.nid_front_url ?? null,
+    nidBackUrl: profile.nid_back_url ?? null,
+    isBanned: Boolean(profile.is_banned),
+    rating: Number(profile.rating ?? 0),
+    ratingCount: Number(profile.rating_count ?? 0),
+    district: profile.district ?? null,
+    fcmToken: profile.fcm_token ?? null,
+    deletedAt: profile.deleted_at ?? null,
+    latitude:
+      profile.latitude !== undefined && profile.latitude !== null
+        ? Number(profile.latitude)
+        : null,
+    longitude:
+      profile.longitude !== undefined && profile.longitude !== null
+        ? Number(profile.longitude)
+        : null,
+    address: profile.address ?? null,
+  };
 }
 
 export interface PublicProfileResponse {
@@ -59,31 +99,7 @@ export class UsersService {
    * Helper to format raw Supabase profile row into camelCase API response
    */
   formatProfile(profile: any): UserProfileResponse | null {
-    if (!profile) return null;
-    return {
-      id: profile.id,
-      name: profile.name,
-      phone: profile.phone ?? null,
-      role: profile.role,
-      rating: Number(profile.rating ?? 0),
-      ratingCount: Number(profile.rating_count ?? 0),
-      walletBalance: Number(profile.wallet_balance ?? 0),
-      isVerified: Boolean(profile.is_verified),
-      nidVerified: Boolean(profile.nid_verified),
-      district: profile.district ?? null,
-      address: profile.address ?? null,
-      latitude:
-        profile.latitude !== undefined && profile.latitude !== null
-          ? Number(profile.latitude)
-          : null,
-      longitude:
-        profile.longitude !== undefined && profile.longitude !== null
-          ? Number(profile.longitude)
-          : null,
-      avatarUrl: profile.avatar_url ?? null,
-      createdAt: profile.created_at ?? null,
-      updatedAt: profile.updated_at ?? null,
-    };
+    return formatUserProfile(profile);
   }
 
   // ─── CRUD on `profiles` table in Supabase ─────────────────────────────────────
@@ -115,18 +131,26 @@ export class UsersService {
       return {
         id: prismaUser.id,
         name: prismaUser.name,
-        phone: prismaUser.phone ?? null,
         role: prismaUser.role.toLowerCase(),
-        rating: prismaUser.rating ?? 0,
-        ratingCount: 0,
-        walletBalance: prismaUser.wallet_balance ?? 0,
         isVerified: prismaUser.is_verified ?? false,
         nidVerified: false,
+        walletBalance: prismaUser.wallet_balance ?? 0,
+        createdAt: prismaUser.created_at?.toISOString() ?? null,
+        updatedAt: prismaUser.updated_at?.toISOString() ?? null,
+        phone: prismaUser.phone ?? null,
+        avatarUrl: prismaUser.avatar ?? null,
+        nidNumber: null,
+        nidFrontUrl: prismaUser.nidUrl ?? null,
+        nidBackUrl: null,
+        isBanned: false,
+        rating: prismaUser.rating ?? 0,
+        ratingCount: 0,
         district: null,
-        address: null,
+        fcmToken: null,
+        deletedAt: null,
         latitude: null,
         longitude: null,
-        avatarUrl: prismaUser.avatar ?? null,
+        address: null,
       };
     }
 
