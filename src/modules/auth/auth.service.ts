@@ -638,41 +638,36 @@ export class AuthService {
   ) {
     const client = this.supabaseService.getAdminClient();
     const bucket = 'kyc-docs';
-    const timestamp = Date.now();
 
-    // Upload NID front
-    const frontPath = `${userId}/nid-front-${timestamp}${this.ext(nidFront)}`;
-    const { error: frontError } = await client.storage
-      .from(bucket)
-      .upload(frontPath, nidFront.buffer, {
-        contentType: nidFront.mimetype,
-        upsert: true,
-      });
-    if (frontError) {
-      this.logger.error('KYC front upload error', frontError);
+    // Upload NID front (auto-creates bucket if missing)
+    let frontUrl: string;
+    try {
+      frontUrl = await this.supabaseService.uploadFileWithCustomId(
+        'nid-front',
+        nidFront,
+        bucket,
+        userId,
+      );
+    } catch (error) {
+      this.logger.error('KYC front upload error', error);
       throw new InternalServerErrorException(
         'Failed to upload NID front image',
       );
     }
 
     // Upload NID back
-    const backPath = `${userId}/nid-back-${timestamp}${this.ext(nidBack)}`;
-    const { error: backError } = await client.storage
-      .from(bucket)
-      .upload(backPath, nidBack.buffer, {
-        contentType: nidBack.mimetype,
-        upsert: true,
-      });
-    if (backError) {
-      this.logger.error('KYC back upload error', backError);
+    let backUrl: string;
+    try {
+      backUrl = await this.supabaseService.uploadFileWithCustomId(
+        'nid-back',
+        nidBack,
+        bucket,
+        userId,
+      );
+    } catch (error) {
+      this.logger.error('KYC back upload error', error);
       throw new InternalServerErrorException('Failed to upload NID back image');
     }
-
-    // Build signed/public URLs
-    const frontUrl = client.storage.from(bucket).getPublicUrl(frontPath)
-      .data.publicUrl;
-    const backUrl = client.storage.from(bucket).getPublicUrl(backPath)
-      .data.publicUrl;
 
     // Persist in profiles table
     const { error: updateError } = await client
@@ -734,12 +729,5 @@ export class AuthService {
     const client = this.supabaseService.getUserClient(accessToken);
     await client.auth.signOut();
     return { success: true, message: 'Logged out successfully' };
-  }
-
-  // ─── Private util ─────────────────────────────────────────────────────────────
-
-  private ext(file: Express.Multer.File): string {
-    const parts = file.originalname.split('.');
-    return parts.length > 1 ? `.${parts.pop()}` : '';
   }
 }

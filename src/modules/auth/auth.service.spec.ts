@@ -3,6 +3,7 @@ import {
   BadRequestException,
   ConflictException,
   HttpStatus,
+  InternalServerErrorException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -55,6 +56,7 @@ describe('AuthService', () => {
     supabaseMock = {
       getAdminClient: jest.fn(() => adminClientMock),
       getUserClient: jest.fn(() => adminClientMock),
+      uploadFileWithCustomId: jest.fn(),
     };
 
     jwtServiceMock = {
@@ -464,6 +466,94 @@ describe('AuthService', () => {
           role: 'BUYER' as any,
         }),
       ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('submitKyc', () => {
+    const mockFront = {
+      originalname: 'front.jpg',
+      mimetype: 'image/jpeg',
+      buffer: Buffer.from('front'),
+    } as Express.Multer.File;
+
+    const mockBack = {
+      originalname: 'back.jpg',
+      mimetype: 'image/jpeg',
+      buffer: Buffer.from('back'),
+    } as Express.Multer.File;
+
+    it('uploads both NID images via SupabaseService and updates profile', async () => {
+      supabaseMock.uploadFileWithCustomId
+        .mockResolvedValueOnce('https://cdn.example.com/front.jpg')
+        .mockResolvedValueOnce('https://cdn.example.com/back.jpg');
+
+      profilesTableMock.update = jest.fn().mockReturnValue({
+        eq: jest.fn().mockResolvedValue({ error: null }),
+      });
+
+      const res = await service.submitKyc(
+        'user-123',
+        { nidNumber: '1234567890123' },
+        mockFront,
+        mockBack,
+      );
+
+      expect(supabaseMock.uploadFileWithCustomId).toHaveBeenNthCalledWith(
+        1,
+        'nid-front',
+        mockFront,
+        'kyc-docs',
+        'user-123',
+      );
+      expect(supabaseMock.uploadFileWithCustomId).toHaveBeenNthCalledWith(
+        2,
+        'nid-back',
+        mockBack,
+        'kyc-docs',
+        'user-123',
+      );
+      expect(profilesTableMock.update).toHaveBeenCalledWith({
+        nid_number: '1234567890123',
+        nid_front_url: 'https://cdn.example.com/front.jpg',
+        nid_back_url: 'https://cdn.example.com/back.jpg',
+        nid_verified: false,
+      });
+      expect(res).toEqual({
+        success: true,
+        message: 'KYC documents submitted. Verification in progress.',
+      });
+    });
+
+    it('throws InternalServerErrorException when front image upload fails', async () => {
+      supabaseMock.uploadFileWithCustomId.mockRejectedValueOnce(
+        new InternalServerErrorException('Failed to upload file'),
+      );
+
+      await expect(
+        service.submitKyc(
+          'user-123',
+          { nidNumber: '1234567890123' },
+          mockFront,
+          mockBack,
+        ),
+      ).rejects.toThrow('Failed to upload NID front image');
+    });
+
+    it('throws InternalServerErrorException when back image upload fails', async () => {
+      supabaseMock.uploadFileWithCustomId
+        .mockResolvedValueOnce('https://cdn.example.com/front.jpg')
+        .mockRejectedValueOnce(
+          new InternalServerErrorException('Failed to upload file'),
+        );
+
+      await expect(
+        service.submitKyc(
+          'user-123',
+          { nidNumber: '1234567890123' },
+          mockFront,
+          mockBack,
+        ),
+      ).rejects.toThrow('Failed to upload NID back image');
     });
   });
 });

@@ -5,6 +5,7 @@ import {
   Body,
   HttpCode,
   HttpStatus,
+  BadRequestException,
   UseGuards,
   UseInterceptors,
   UploadedFiles,
@@ -130,7 +131,10 @@ export class AuthController {
         limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB per file
         fileFilter: (_req, file, cb) => {
           if (!file.mimetype.match(/^image\/(jpeg|jpg|png|webp)$/)) {
-            cb(new Error('Only JPEG/PNG/WEBP images are allowed'), false);
+            cb(
+              new BadRequestException('Only JPEG/PNG/WEBP images are allowed'),
+              false,
+            );
           } else {
             cb(null, true);
           }
@@ -163,8 +167,10 @@ export class AuthController {
     },
     @Body() dto: KycDto,
   ) {
-    if (!files.nidFront?.[0] || !files.nidBack?.[0]) {
-      throw new Error('Both nidFront and nidBack image files are required');
+    if (!files?.nidFront?.[0] || !files?.nidBack?.[0]) {
+      throw new BadRequestException(
+        'Both nidFront and nidBack image files are required',
+      );
     }
     return this.authService.submitKyc(
       user.supabaseId,
