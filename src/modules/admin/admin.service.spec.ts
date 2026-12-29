@@ -162,6 +162,8 @@ describe('AdminService', () => {
 
       expect(result.data).toHaveLength(1);
       expect(result.data[0].id).toBe('u-1');
+      expect(result.data[0]).toHaveProperty('nidFrontUrl', null);
+      expect(result.data[0]).toHaveProperty('nidBackUrl', null);
       expect(result.meta.total).toBe(1);
     });
   });

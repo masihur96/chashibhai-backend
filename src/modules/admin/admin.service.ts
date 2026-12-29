@@ -11,6 +11,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { WalletService } from '../wallet/wallet.service';
 import { EscrowService } from '../wallet/escrow.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { formatUserProfile } from '../users/users.service';
 import {
   AdminDashboardDataDto,
   UserFilterDto,
@@ -195,31 +196,7 @@ export class AdminService {
     const totalPages = Math.ceil(total / limit);
 
     return {
-      data: (data || []).map((u: any) => ({
-        id: u.id,
-        name: u.name,
-        phone: u.phone,
-        role: u.role,
-        isVerified: Boolean(u.is_verified),
-        nidVerified: Boolean(u.nid_verified),
-        isBanned: Boolean(u.is_banned),
-        walletBalance: Number(u.wallet_balance ?? 0),
-        rating: Number(u.rating ?? 0),
-        ratingCount: Number(u.rating_count ?? 0),
-        avatarUrl: u.avatar_url ?? null,
-        district: u.district ?? null,
-        address: u.address ?? null,
-        latitude:
-          u.latitude !== undefined && u.latitude !== null
-            ? Number(u.latitude)
-            : null,
-        longitude:
-          u.longitude !== undefined && u.longitude !== null
-            ? Number(u.longitude)
-            : null,
-        nidNumber: u.nid_number ?? null,
-        createdAt: u.created_at,
-      })),
+      data: (data || []).map((u: any) => formatUserProfile(u)!),
       meta: {
         page,
         limit,
