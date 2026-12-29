@@ -512,7 +512,8 @@ describe('AdvertisementsService', () => {
   });
 
   describe('remove', () => {
-    it('should delete advertisement and clean up stored banner', async () => {
+    it('should soft-delete advertisement and preserve stored banner for restoration', async () => {
+      const updateChain = createQueryChain({ data: null, error: null });
       mockAdminClient.from
         .mockReturnValueOnce(
           createQueryChain({
@@ -520,7 +521,7 @@ describe('AdvertisementsService', () => {
             error: null,
           }),
         )
-        .mockReturnValueOnce(createQueryChain({ data: null, error: null }));
+        .mockReturnValueOnce(updateChain);
 
       const result = await service.remove(adId);
 
@@ -528,9 +529,15 @@ describe('AdvertisementsService', () => {
         success: true,
         message: 'Advertisement deleted successfully',
       });
+      expect(updateChain.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          deleted_at: expect.any(String),
+          is_active: false,
+        }),
+      );
       expect(
         mockSupabaseService.deleteAdvertisementBanner,
-      ).toHaveBeenCalledWith(mockProductAdRow.banner_url);
+      ).not.toHaveBeenCalled();
     });
   });
 });

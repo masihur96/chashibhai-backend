@@ -25,11 +25,14 @@ describe('SupabaseService', () => {
     expect(service).toBeDefined();
   });
 
-  it('should expose both anonClient and adminClient via getters', () => {
+  it('should expose anon, soft-delete-wrapped admin, and rawAdmin clients', () => {
     expect(service.getAnonClient()).toBeDefined();
     expect(service.getAdminClient()).toBeDefined();
+    expect(service.getRawAdminClient()).toBeDefined();
     expect(service.anon).toBeDefined();
     expect(service.admin).toBeDefined();
+    expect(service.rawAdmin).toBeDefined();
+    expect(service.getAdminClient()).not.toBe(service.getRawAdminClient());
   });
 
   it('should return user client with access token', () => {

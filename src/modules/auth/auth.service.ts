@@ -318,6 +318,7 @@ export class AuthService {
         phone: params.normalizedPhone,
         role: params.role,
         status: 'PENDING',
+        deleted_at: null,
       },
       { onConflict: 'id' },
     );

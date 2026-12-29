@@ -422,7 +422,7 @@ export class DemandsService {
 
     const { error: deleteError } = await client
       .from('demand_posts')
-      .delete()
+      .update({ deleted_at: new Date().toISOString() })
       .eq('id', id);
 
     if (deleteError) {

@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Patch,
+  Delete,
   Param,
   Body,
   Query,
@@ -35,6 +36,8 @@ import {
   AdminWalletFilterDto,
   AdminWalletRequestFilterDto,
   VerifyWalletRequestDto,
+  SoftDeletedListQueryDto,
+  RestoreSoftDeletedQueryDto,
 } from './dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -405,5 +408,112 @@ export class AdminController {
       ...body,
     });
     return { success: true, data };
+  }
+
+  // ─── 16. Soft-Delete Management (All 27 Tables) ────────────────────────────
+
+  @Get('soft-delete/tables')
+  @ApiOperation({
+    summary: 'List all tables with their current soft-deleted record counts',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Soft-deleted record counts per table.',
+  })
+  async getSoftDeleteSummary() {
+    const data = await this.adminService.getSoftDeleteSummary();
+    return {
+      success: true,
+      data,
+    };
+  }
+
+  @Get('soft-delete/:table')
+  @ApiOperation({
+    summary: 'List paginated soft-deleted records for a specific table',
+  })
+  @ApiParam({ name: 'table', description: 'Database table name (e.g. products)' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Paginated list of soft-deleted records.',
+  })
+  async listSoftDeletedRecords(
+    @Param('table') table: string,
+    @Query() query: SoftDeletedListQueryDto,
+  ) {
+    const result = await this.adminService.listSoftDeletedRecords(table, query);
+    return {
+      success: true,
+      table: result.table,
+      data: result.data,
+      meta: result.meta,
+    };
+  }
+
+  @Patch('soft-delete/:table/:id/restore')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Restore a soft-deleted record in any table',
+  })
+  @ApiParam({ name: 'table', description: 'Database table name (e.g. products)' })
+  @ApiParam({ name: 'id', description: 'Record UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Record restored successfully.',
+  })
+  async restoreSoftDeletedRecord(
+    @Param('table') table: string,
+    @Param('id') id: string,
+    @Query() query: RestoreSoftDeletedQueryDto,
+    @CurrentUser() user: any,
+  ) {
+    const adminId = user?.supabaseId || user?.sub || user?.id;
+    return this.adminService.restoreSoftDeletedRecord(
+      table,
+      id,
+      adminId,
+      Boolean(query?.cascade),
+    );
+  }
+
+  @Delete('soft-delete/:table/:id/permanent')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Permanently (hard) delete an already soft-deleted record from any table',
+  })
+  @ApiParam({ name: 'table', description: 'Database table name (e.g. products)' })
+  @ApiParam({ name: 'id', description: 'Record UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Record permanently deleted.',
+  })
+  async hardDeleteRecord(
+    @Param('table') table: string,
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+  ) {
+    const adminId = user?.supabaseId || user?.sub || user?.id;
+    return this.adminService.hardDeleteRecord(table, id, adminId);
+  }
+
+  @Delete('soft-delete/:table/:id')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Soft-delete an active record in any table',
+  })
+  @ApiParam({ name: 'table', description: 'Database table name (e.g. products)' })
+  @ApiParam({ name: 'id', description: 'Record UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Record soft-deleted successfully.',
+  })
+  async softDeleteRecord(
+    @Param('table') table: string,
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+  ) {
+    const adminId = user?.supabaseId || user?.sub || user?.id;
+    return this.adminService.softDeleteRecord(table, id, adminId);
   }
 }

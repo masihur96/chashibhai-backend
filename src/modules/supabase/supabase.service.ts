@@ -6,11 +6,13 @@ import {
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { extname } from 'path';
 import { randomUUID } from 'crypto';
+import { wrapSupabaseClientWithSoftDelete } from '../../common/soft-delete/supabase-soft-delete.proxy';
 
 @Injectable()
 export class SupabaseService {
   private readonly logger = new Logger(SupabaseService.name);
   private readonly anonClient: SupabaseClient;
+  private readonly rawAdminClient: SupabaseClient;
   private readonly adminClient: SupabaseClient;
 
   constructor() {
@@ -29,10 +31,13 @@ export class SupabaseService {
       auth: { autoRefreshToken: true, persistSession: false },
     });
 
-    // b) adminClient: createClient(url, serviceRoleKey) — for all DB queries
-    this.adminClient = createClient(url, serviceKey, {
+    // b) rawAdminClient: unfiltered service-role client (for admin restore / hard delete)
+    this.rawAdminClient = createClient(url, serviceKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
+
+    // c) adminClient: soft-delete-aware service-role client — default for all DB queries
+    this.adminClient = wrapSupabaseClientWithSoftDelete(this.rawAdminClient);
   }
 
   /**
@@ -66,18 +71,35 @@ export class SupabaseService {
   }
 
   /**
+   * Returns the unfiltered service-role Supabase client (bypasses soft-delete filters).
+   * Use ONLY for admin soft-delete inspection, restoration, and permanent purge operations.
+   */
+  getRawAdminClient(): SupabaseClient {
+    return this.rawAdminClient;
+  }
+
+  /**
+   * Property getter for unfiltered admin client.
+   */
+  get rawAdmin(): SupabaseClient {
+    return this.rawAdminClient;
+  }
+
+  /**
    * Returns a user-scoped Supabase client using the caller's access token.
-   * RLS policies will be enforced for this client.
+   * RLS policies and soft-delete filters will be enforced for this client.
    */
   getUserClient(accessToken: string): SupabaseClient {
     const url = process.env.SUPABASE_URL!;
     const anonKey =
       process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY!;
 
-    return createClient(url, anonKey, {
+    const rawUserClient = createClient(url, anonKey, {
       global: { headers: { Authorization: `Bearer ${accessToken}` } },
       auth: { autoRefreshToken: false, persistSession: false },
     });
+
+    return wrapSupabaseClientWithSoftDelete(rawUserClient);
   }
 
   // ─── Storage helpers ──────────────────────────────────────────────────────────

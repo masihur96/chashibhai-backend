@@ -610,7 +610,7 @@ export class WalletService {
     try {
       if (typeof this.prisma?.$queryRawUnsafe === 'function') {
         const resRows: any[] = await this.prisma.$queryRawUnsafe(
-          `SELECT COUNT(*)::int AS cnt FROM bid_reservations WHERE buyer_id = $1::uuid AND status = 'reserved'`,
+          `SELECT COUNT(*)::int AS cnt FROM bid_reservations WHERE buyer_id = $1::uuid AND status = 'reserved' AND deleted_at IS NULL`,
           userId,
         );
         activeReservationsCount = Number(resRows?.[0]?.cnt ?? 0);
@@ -1296,6 +1296,7 @@ export class WalletService {
           amount,
           status: 'locked',
           created_at: new Date().toISOString(),
+          deleted_at: null,
         },
         { onConflict: 'order_id' },
       )

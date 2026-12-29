@@ -186,8 +186,11 @@ export class ProductsService {
           'Failed to upload product image to Supabase Storage',
           uploadError,
         );
-        // Rollback inserted product record if file upload fails
-        await client.from('products').delete().eq('id', data.id);
+        // Rollback inserted product record via soft delete if file upload fails
+        await client
+          .from('products')
+          .update({ deleted_at: new Date().toISOString() })
+          .eq('id', data.id);
         throw new InternalServerErrorException(
           uploadError.message ?? 'Failed to upload product image',
         );
@@ -505,15 +508,10 @@ export class ProductsService {
       );
     }
 
-    // 2. Optionally clean up image from storage
-    if (existing.image_url) {
-      await this.supabaseService.deleteProductImage(existing.image_url);
-    }
-
-    // 3. Delete from DB
+    // 2. Soft-delete from DB (preserve storage image so the product can be restored)
     const { error: deleteError } = await client
       .from('products')
-      .delete()
+      .update({ deleted_at: new Date().toISOString() })
       .eq('id', id);
 
     if (deleteError) {

@@ -674,8 +674,11 @@ export class GroupsService {
     const currentFilled = Number(group.filled_quantity ?? 0);
     const newFilledQuantity = Math.max(0, currentFilled - freedQuantity);
 
-    // 3. Remove from group_members
-    await client.from('group_members').delete().eq('id', member.id);
+    // 3. Soft-delete from group_members
+    await client
+      .from('group_members')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', member.id);
 
     // 4. Update buying_groups filled_quantity
     const newStatus =
@@ -1043,13 +1046,20 @@ export class GroupsService {
       );
     }
 
-    // Clean up related messages and members before deleting the group
-    await client.from('group_messages').delete().eq('group_id', groupId);
-    await client.from('group_members').delete().eq('group_id', groupId);
+    // Soft-delete related messages, members, and the buying group together
+    const now = new Date().toISOString();
+    await client
+      .from('group_messages')
+      .update({ deleted_at: now })
+      .eq('group_id', groupId);
+    await client
+      .from('group_members')
+      .update({ deleted_at: now })
+      .eq('group_id', groupId);
 
     const { error: deleteErr } = await client
       .from('buying_groups')
-      .delete()
+      .update({ deleted_at: now })
       .eq('id', groupId);
 
     if (deleteErr) {

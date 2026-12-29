@@ -73,7 +73,7 @@ export class EscrowService {
   private async lockWallet(tx: any, userId: string): Promise<WalletBalances> {
     const rows: any[] = await tx.$queryRawUnsafe(
       `SELECT id, user_id, balance, total_balance, available_balance, reserved_balance, escrow_locked_balance, total_deposited, total_withdrawn, status
-       FROM wallets WHERE user_id = $1::uuid FOR UPDATE`,
+       FROM wallets WHERE user_id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
       userId,
     );
 
@@ -94,7 +94,7 @@ export class EscrowService {
     }
 
     const profiles: any[] = await tx.$queryRawUnsafe(
-      `SELECT id, wallet_balance FROM profiles WHERE id = $1::uuid FOR UPDATE`,
+      `SELECT id, wallet_balance FROM profiles WHERE id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
       userId,
     );
 
@@ -104,9 +104,9 @@ export class EscrowService {
 
     const initial = this.round2(profiles[0].wallet_balance ?? 0);
     const inserted: any[] = await tx.$queryRawUnsafe(
-      `INSERT INTO wallets (user_id, balance, total_balance, available_balance, reserved_balance, escrow_locked_balance, status)
-       VALUES ($1::uuid, $2, $2, $2, 0, 0, 'active')
-       ON CONFLICT (user_id) DO UPDATE SET updated_at = NOW()
+      `INSERT INTO wallets (user_id, balance, total_balance, available_balance, reserved_balance, escrow_locked_balance, status, deleted_at)
+       VALUES ($1::uuid, $2, $2, $2, 0, 0, 'active', NULL)
+       ON CONFLICT (user_id) DO UPDATE SET deleted_at = NULL, updated_at = NOW()
        RETURNING id, user_id, balance, total_balance, available_balance, reserved_balance, escrow_locked_balance, total_deposited, total_withdrawn, status`,
       userId,
       initial,
@@ -159,7 +159,7 @@ export class EscrowService {
            reserved_balance = $5,
            escrow_locked_balance = $6,
            updated_at = NOW()
-       WHERE id = $1::uuid`,
+       WHERE id = $1::uuid AND deleted_at IS NULL`,
       wallet.id,
       available,
       total,
@@ -169,7 +169,7 @@ export class EscrowService {
     );
 
     await tx.$queryRawUnsafe(
-      `UPDATE profiles SET wallet_balance = $2, updated_at = NOW() WHERE id = $1::uuid`,
+      `UPDATE profiles SET wallet_balance = $2, updated_at = NOW() WHERE id = $1::uuid AND deleted_at IS NULL`,
       wallet.user_id,
       available,
     );
@@ -263,7 +263,7 @@ export class EscrowService {
   ): Promise<any | null> {
     if (!idempotencyKey) return null;
     const rows: any[] = await tx.$queryRawUnsafe(
-      `SELECT * FROM escrow_transactions WHERE idempotency_key = $1 LIMIT 1`,
+      `SELECT * FROM escrow_transactions WHERE idempotency_key = $1 AND deleted_at IS NULL LIMIT 1`,
       idempotencyKey,
     );
     return rows?.[0] ?? null;
@@ -279,7 +279,7 @@ export class EscrowService {
   }> {
     try {
       const rows: any[] = await this.prisma.$queryRawUnsafe(
-        `SELECT * FROM financial_policies WHERE policy_key = 'default' LIMIT 1`,
+        `SELECT * FROM financial_policies WHERE policy_key = 'default' AND deleted_at IS NULL LIMIT 1`,
       );
       if (rows && rows.length > 0) {
         const p = rows[0];
@@ -336,14 +336,15 @@ export class EscrowService {
       await tx.$queryRawUnsafe(
         `INSERT INTO financial_policies (
           policy_key, commission_rate, auction_winner_cancel_penalty_rate,
-          confirmed_order_cancel_penalty_rate, active_bid_cancel_allowed, updated_by, updated_at
-        ) VALUES ('default', $1, $2, $3, $4, $5::uuid, NOW())
+          confirmed_order_cancel_penalty_rate, active_bid_cancel_allowed, updated_by, updated_at, deleted_at
+        ) VALUES ('default', $1, $2, $3, $4, $5::uuid, NOW(), NULL)
         ON CONFLICT (policy_key) DO UPDATE SET
           commission_rate = EXCLUDED.commission_rate,
           auction_winner_cancel_penalty_rate = EXCLUDED.auction_winner_cancel_penalty_rate,
           confirmed_order_cancel_penalty_rate = EXCLUDED.confirmed_order_cancel_penalty_rate,
           active_bid_cancel_allowed = EXCLUDED.active_bid_cancel_allowed,
           updated_by = EXCLUDED.updated_by,
+          deleted_at = NULL,
           updated_at = NOW()`,
         next.commissionRate,
         next.auctionWinnerCancelPenaltyRate,
@@ -443,7 +444,7 @@ export class EscrowService {
 
       // Check existing reservation for this (product_id, buyer_id)
       const existingResRows: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM bid_reservations WHERE product_id = $1::uuid AND buyer_id = $2::uuid FOR UPDATE`,
+        `SELECT * FROM bid_reservations WHERE product_id = $1::uuid AND buyer_id = $2::uuid AND deleted_at IS NULL FOR UPDATE`,
         params.productId,
         params.buyerId,
       );
@@ -480,8 +481,8 @@ export class EscrowService {
 
       const resRows: any[] = await tx.$queryRawUnsafe(
         `INSERT INTO bid_reservations (
-          product_id, bid_id, buyer_id, wallet_id, amount, status, idempotency_key, created_at, updated_at
-        ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, 'reserved', $6, NOW(), NOW())
+          product_id, bid_id, buyer_id, wallet_id, amount, status, idempotency_key, created_at, updated_at, deleted_at
+        ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, 'reserved', $6, NOW(), NOW(), NULL)
         ON CONFLICT (product_id, buyer_id) DO UPDATE SET
           bid_id = COALESCE(EXCLUDED.bid_id, bid_reservations.bid_id),
           amount = EXCLUDED.amount,
@@ -489,6 +490,7 @@ export class EscrowService {
           idempotency_key = EXCLUDED.idempotency_key,
           released_at = NULL,
           converted_at = NULL,
+          deleted_at = NULL,
           updated_at = NOW()
         RETURNING *`,
         params.productId,
@@ -583,7 +585,7 @@ export class EscrowService {
       }
 
       const resRows: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM bid_reservations WHERE product_id = $1::uuid AND buyer_id = $2::uuid FOR UPDATE`,
+        `SELECT * FROM bid_reservations WHERE product_id = $1::uuid AND buyer_id = $2::uuid AND deleted_at IS NULL FOR UPDATE`,
         params.productId,
         params.buyerId,
       );
@@ -718,7 +720,7 @@ export class EscrowService {
       }
 
       const resRows: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM bid_reservations WHERE product_id = $1::uuid AND buyer_id = $2::uuid FOR UPDATE`,
+        `SELECT * FROM bid_reservations WHERE product_id = $1::uuid AND buyer_id = $2::uuid AND deleted_at IS NULL FOR UPDATE`,
         params.productId,
         params.buyerId,
       );
@@ -818,7 +820,7 @@ export class EscrowService {
     reason = 'lost',
   ) {
     const rows: any[] = await this.prisma.$queryRawUnsafe(
-      `SELECT buyer_id FROM bid_reservations WHERE product_id = $1::uuid AND status = 'reserved'`,
+      `SELECT buyer_id FROM bid_reservations WHERE product_id = $1::uuid AND status = 'reserved' AND deleted_at IS NULL`,
       productId,
     );
 
@@ -850,7 +852,7 @@ export class EscrowService {
 
     return this.prisma.$transaction(async (tx: any) => {
       const existingEscrow: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM escrow_locks WHERE order_id = $1::uuid FOR UPDATE`,
+        `SELECT * FROM escrow_locks WHERE order_id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
         params.orderId,
       );
       if (existingEscrow && existingEscrow.length > 0) {
@@ -865,7 +867,7 @@ export class EscrowService {
       }
 
       const resRows: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM bid_reservations WHERE product_id = $1::uuid AND buyer_id = $2::uuid FOR UPDATE`,
+        `SELECT * FROM bid_reservations WHERE product_id = $1::uuid AND buyer_id = $2::uuid AND deleted_at IS NULL FOR UPDATE`,
         params.productId,
         params.buyerId,
       );
@@ -1049,7 +1051,7 @@ export class EscrowService {
 
     return this.prisma.$transaction(async (tx: any) => {
       const existingEscrow: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM escrow_locks WHERE order_id = $1::uuid FOR UPDATE`,
+        `SELECT * FROM escrow_locks WHERE order_id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
         params.orderId,
       );
       if (existingEscrow && existingEscrow.length > 0) {
@@ -1167,7 +1169,7 @@ export class EscrowService {
 
     const result = await this.prisma.$transaction(async (tx: any) => {
       const escrowRows: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM escrow_locks WHERE order_id = $1::uuid FOR UPDATE`,
+        `SELECT * FROM escrow_locks WHERE order_id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
         params.orderId,
       );
 
@@ -1191,7 +1193,7 @@ export class EscrowService {
       }
 
       const orderRows: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM orders WHERE id = $1::uuid FOR UPDATE`,
+        `SELECT * FROM orders WHERE id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
         params.orderId,
       );
       if (!orderRows || orderRows.length === 0) {
@@ -1396,7 +1398,7 @@ export class EscrowService {
 
     const result = await this.prisma.$transaction(async (tx: any) => {
       const escrowRows: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM escrow_locks WHERE order_id = $1::uuid FOR UPDATE`,
+        `SELECT * FROM escrow_locks WHERE order_id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
         params.orderId,
       );
 
@@ -1414,7 +1416,7 @@ export class EscrowService {
       }
 
       const orderRows: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM orders WHERE id = $1::uuid FOR UPDATE`,
+        `SELECT * FROM orders WHERE id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
         params.orderId,
       );
       if (!orderRows || orderRows.length === 0) {
@@ -1634,7 +1636,7 @@ export class EscrowService {
   }) {
     return this.prisma.$transaction(async (tx: any) => {
       const orderRows: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM orders WHERE id = $1::uuid FOR UPDATE`,
+        `SELECT * FROM orders WHERE id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
         params.orderId,
       );
       if (!orderRows || orderRows.length === 0) {
@@ -1655,7 +1657,7 @@ export class EscrowService {
       }
 
       const escrowRows: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM escrow_locks WHERE order_id = $1::uuid FOR UPDATE`,
+        `SELECT * FROM escrow_locks WHERE order_id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
         params.orderId,
       );
       const escrow = escrowRows?.[0];
@@ -1666,7 +1668,7 @@ export class EscrowService {
       }
 
       const existingDisputes: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM disputes WHERE order_id = $1::uuid`,
+        `SELECT * FROM disputes WHERE order_id = $1::uuid AND deleted_at IS NULL`,
         params.orderId,
       );
       if (existingDisputes && existingDisputes.length > 0) {
@@ -1723,7 +1725,7 @@ export class EscrowService {
 
     return this.prisma.$transaction(async (tx: any) => {
       const disputeRows: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM disputes WHERE id = $1::uuid FOR UPDATE`,
+        `SELECT * FROM disputes WHERE id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
         params.disputeId,
       );
       if (!disputeRows || disputeRows.length === 0) {
@@ -1737,7 +1739,7 @@ export class EscrowService {
       }
 
       const escrowRows: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM escrow_locks WHERE order_id = $1::uuid FOR UPDATE`,
+        `SELECT * FROM escrow_locks WHERE order_id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
         dispute.order_id,
       );
       const escrow = escrowRows?.[0];
@@ -1746,7 +1748,7 @@ export class EscrowService {
       }
 
       const orderRows: any[] = await tx.$queryRawUnsafe(
-        `SELECT * FROM orders WHERE id = $1::uuid FOR UPDATE`,
+        `SELECT * FROM orders WHERE id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
         dispute.order_id,
       );
       const order = orderRows[0];
@@ -1906,7 +1908,7 @@ export class EscrowService {
     userRole?: string,
   ) {
     const rows: any[] = await this.prisma.$queryRawUnsafe(
-      `SELECT * FROM escrow_locks WHERE id = $1::uuid OR order_id = $1::uuid LIMIT 1`,
+      `SELECT * FROM escrow_locks WHERE (id = $1::uuid OR order_id = $1::uuid) AND deleted_at IS NULL LIMIT 1`,
       idOrOrderId,
     );
 
@@ -1927,7 +1929,7 @@ export class EscrowService {
     }
 
     const txRows: any[] = await this.prisma.$queryRawUnsafe(
-      `SELECT * FROM escrow_transactions WHERE escrow_id = $1::uuid OR order_id = $2::uuid ORDER BY created_at DESC`,
+      `SELECT * FROM escrow_transactions WHERE (escrow_id = $1::uuid OR order_id = $2::uuid) AND deleted_at IS NULL ORDER BY created_at DESC`,
       escrow.id,
       escrow.order_id,
     );

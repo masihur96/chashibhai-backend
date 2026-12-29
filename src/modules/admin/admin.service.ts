@@ -25,8 +25,18 @@ import {
   AdminWalletFilterDto,
   AdminWalletRequestFilterDto,
   VerifyWalletRequestDto,
+  SoftDeletedListQueryDto,
 } from './dto';
 import { generateCsv, CsvColumn } from './utils/csv.util';
+import {
+  SOFT_DELETE_TABLES,
+  TABLES_WITH_UPDATED_AT,
+  isSoftDeleteTable,
+  SoftDeleteTable,
+} from '../../common/soft-delete/soft-delete.constants';
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Injectable()
 export class AdminService {
@@ -866,5 +876,364 @@ export class AdminService {
     ];
 
     return generateCsv(data || [], columns);
+  }
+
+  // ─── 15. Soft-Delete Management (All Tables) ────────────────────────────────
+
+  private validateSoftDeleteTable(table: string): SoftDeleteTable {
+    const normalized = table?.trim().toLowerCase();
+    if (!normalized || !isSoftDeleteTable(normalized)) {
+      throw new BadRequestException(
+        `Invalid table "${table}". Allowed tables: ${SOFT_DELETE_TABLES.join(', ')}`,
+      );
+    }
+    return normalized;
+  }
+
+  private validateUuid(id: string, label = 'record id'): void {
+    if (!id || !UUID_REGEX.test(id)) {
+      throw new BadRequestException(`Invalid ${label}: "${id}"`);
+    }
+  }
+
+  private getUnfilteredClient() {
+    if (typeof this.supabaseService.getRawAdminClient === 'function') {
+      return this.supabaseService.getRawAdminClient();
+    }
+    return this.supabaseService.getAdminClient();
+  }
+
+  private async logSoftDeleteAudit(params: {
+    adminId?: string;
+    action: 'SOFT_DELETE' | 'SOFT_DELETE_RESTORE' | 'HARD_DELETE';
+    table: SoftDeleteTable;
+    recordId: string;
+    details?: Record<string, unknown>;
+  }): Promise<void> {
+    try {
+      const client = this.getUnfilteredClient();
+      await client.from('audit_logs').insert({
+        admin_id: params.adminId ?? null,
+        action: params.action,
+        entity_type: params.table,
+        entity_id: params.recordId,
+        details: params.details ?? {},
+        created_at: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      this.logger.warn(
+        `Audit log write failed for ${params.action} on ${params.table}/${params.recordId}: ${err?.message ?? err}`,
+      );
+    }
+  }
+
+  async getSoftDeleteSummary() {
+    const client = this.getUnfilteredClient();
+
+    const results = await Promise.all(
+      SOFT_DELETE_TABLES.map(async (table) => {
+        const { count, error } = await client
+          .from(table)
+          .select('*', { count: 'exact', head: true })
+          .not('deleted_at', 'is', null);
+
+        if (error) {
+          this.logger.warn(
+            `Failed to count soft-deleted rows for table "${table}": ${error.message}`,
+          );
+          return { table, deletedCount: 0, error: error.message };
+        }
+
+        return { table, deletedCount: count ?? 0 };
+      }),
+    );
+
+    const totalDeleted = results.reduce((sum, r) => sum + r.deletedCount, 0);
+
+    return {
+      totalTables: SOFT_DELETE_TABLES.length,
+      totalDeleted,
+      tables: results,
+    };
+  }
+
+  async listSoftDeletedRecords(table: string, query: SoftDeletedListQueryDto) {
+    const validTable = this.validateSoftDeleteTable(table);
+    const client = this.getUnfilteredClient();
+
+    const page = query?.page && query.page > 0 ? query.page : 1;
+    const limit = query?.limit && query.limit > 0 ? query.limit : 20;
+    const from = (page - 1) * limit;
+    const to = from + limit - 1;
+    const ascending = query?.sortOrder === 'asc';
+
+    const { data, count, error } = await client
+      .from(validTable)
+      .select('*', { count: 'exact' })
+      .not('deleted_at', 'is', null)
+      .order('deleted_at', { ascending })
+      .range(from, to);
+
+    if (error) {
+      this.logger.error(
+        `Failed to list soft-deleted records for "${validTable}"`,
+        error,
+      );
+      throw new InternalServerErrorException(
+        `Failed to list soft-deleted records for "${validTable}"`,
+      );
+    }
+
+    const total = count ?? (data?.length || 0);
+    return {
+      table: validTable,
+      data: data || [],
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  async softDeleteRecord(table: string, id: string, adminId?: string) {
+    const validTable = this.validateSoftDeleteTable(table);
+    this.validateUuid(id);
+    const client = this.getUnfilteredClient();
+
+    const { data: existing, error: findErr } = await client
+      .from(validTable)
+      .select('id, deleted_at')
+      .eq('id', id)
+      .is('deleted_at', null)
+      .single();
+
+    if (findErr || !existing) {
+      throw new NotFoundException(
+        `Active record with ID "${id}" not found in "${validTable}"`,
+      );
+    }
+
+    const now = new Date().toISOString();
+    const updatePayload: Record<string, unknown> = { deleted_at: now };
+    if (TABLES_WITH_UPDATED_AT.has(validTable)) {
+      updatePayload.updated_at = now;
+    }
+
+    const { data: updated, error: updateErr } = await client
+      .from(validTable)
+      .update(updatePayload)
+      .eq('id', id)
+      .is('deleted_at', null)
+      .select('*')
+      .single();
+
+    if (updateErr || !updated) {
+      this.logger.error(
+        `Failed to soft-delete record ${id} in "${validTable}"`,
+        updateErr,
+      );
+      throw new InternalServerErrorException(
+        `Failed to soft-delete record in "${validTable}"`,
+      );
+    }
+
+    // Keep users/profiles in sync when soft-deleting either table
+    if (validTable === 'profiles' || validTable === 'users') {
+      const counterpart = validTable === 'profiles' ? 'users' : 'profiles';
+      try {
+        await client
+          .from(counterpart)
+          .update({ deleted_at: now, updated_at: now })
+          .eq('id', id)
+          .is('deleted_at', null);
+      } catch (syncErr: any) {
+        this.logger.warn(
+          `Counterpart soft-delete sync failed on ${counterpart}/${id}: ${syncErr?.message ?? syncErr}`,
+        );
+      }
+    }
+
+    await this.logSoftDeleteAudit({
+      adminId,
+      action: 'SOFT_DELETE',
+      table: validTable,
+      recordId: id,
+      details: { deletedAt: now },
+    });
+
+    return {
+      success: true,
+      message: `Record "${id}" soft-deleted from "${validTable}"`,
+      data: updated,
+    };
+  }
+
+  async restoreSoftDeletedRecord(
+    table: string,
+    id: string,
+    adminId?: string,
+    cascade = false,
+  ) {
+    const validTable = this.validateSoftDeleteTable(table);
+    this.validateUuid(id);
+    const client = this.getUnfilteredClient();
+
+    const { data: existing, error: findErr } = await client
+      .from(validTable)
+      .select('id, deleted_at')
+      .eq('id', id)
+      .not('deleted_at', 'is', null)
+      .single();
+
+    if (findErr || !existing) {
+      throw new NotFoundException(
+        `Soft-deleted record with ID "${id}" not found in "${validTable}"`,
+      );
+    }
+
+    const now = new Date().toISOString();
+    const updatePayload: Record<string, unknown> = { deleted_at: null };
+    if (TABLES_WITH_UPDATED_AT.has(validTable)) {
+      updatePayload.updated_at = now;
+    }
+
+    const { data: restored, error: restoreErr } = await client
+      .from(validTable)
+      .update(updatePayload)
+      .eq('id', id)
+      .not('deleted_at', 'is', null)
+      .select('*')
+      .single();
+
+    if (restoreErr || !restored) {
+      this.logger.error(
+        `Failed to restore record ${id} in "${validTable}"`,
+        restoreErr,
+      );
+      throw new InternalServerErrorException(
+        `Failed to restore record in "${validTable}"`,
+      );
+    }
+
+    // Sync counterpart when restoring profiles/users
+    if (validTable === 'profiles' || validTable === 'users') {
+      const counterpart = validTable === 'profiles' ? 'users' : 'profiles';
+      try {
+        await client
+          .from(counterpart)
+          .update({ deleted_at: null, updated_at: now })
+          .eq('id', id)
+          .not('deleted_at', 'is', null);
+      } catch (syncErr: any) {
+        this.logger.warn(
+          `Counterpart restore sync failed on ${counterpart}/${id}: ${syncErr?.message ?? syncErr}`,
+        );
+      }
+    }
+
+    // Optional cascade restore for buying_groups (restores members/messages deleted at the same timestamp)
+    if (cascade && validTable === 'buying_groups' && existing.deleted_at) {
+      try {
+        await client
+          .from('group_members')
+          .update({ deleted_at: null })
+          .eq('group_id', id)
+          .eq('deleted_at', existing.deleted_at);
+        await client
+          .from('group_messages')
+          .update({ deleted_at: null })
+          .eq('group_id', id)
+          .eq('deleted_at', existing.deleted_at);
+      } catch (cascadeErr: any) {
+        this.logger.warn(
+          `Cascade restore failed for buying_groups/${id}: ${cascadeErr?.message ?? cascadeErr}`,
+        );
+      }
+    }
+
+    await this.logSoftDeleteAudit({
+      adminId,
+      action: 'SOFT_DELETE_RESTORE',
+      table: validTable,
+      recordId: id,
+      details: { previousDeletedAt: existing.deleted_at, cascade },
+    });
+
+    return {
+      success: true,
+      message: `Record "${id}" restored in "${validTable}"`,
+      data: restored,
+    };
+  }
+
+  async hardDeleteRecord(table: string, id: string, adminId?: string) {
+    const validTable = this.validateSoftDeleteTable(table);
+    this.validateUuid(id);
+    const client = this.getUnfilteredClient();
+
+    const { data: existing, error: findErr } = await client
+      .from(validTable)
+      .select('*')
+      .eq('id', id)
+      .not('deleted_at', 'is', null)
+      .single();
+
+    if (findErr || !existing) {
+      throw new NotFoundException(
+        `Soft-deleted record with ID "${id}" not found in "${validTable}". Soft-delete the record before permanently purging it.`,
+      );
+    }
+
+    const { error: deleteErr } = await client
+      .from(validTable)
+      .delete()
+      .eq('id', id)
+      .not('deleted_at', 'is', null);
+
+    if (deleteErr) {
+      this.logger.error(
+        `Failed to permanently delete record ${id} from "${validTable}"`,
+        deleteErr,
+      );
+      throw new InternalServerErrorException(
+        `Failed to permanently delete record from "${validTable}": ${deleteErr.message}`,
+      );
+    }
+
+    // Best-effort storage cleanup for records with uploaded media
+    if (
+      validTable === 'products' &&
+      existing.image_url &&
+      typeof this.supabaseService.deleteProductImage === 'function'
+    ) {
+      await this.supabaseService.deleteProductImage(existing.image_url);
+    } else if (
+      validTable === 'advertisements' &&
+      existing.banner_url &&
+      typeof this.supabaseService.deleteAdvertisementBanner === 'function'
+    ) {
+      await this.supabaseService.deleteAdvertisementBanner(existing.banner_url);
+    } else if (
+      validTable === 'profiles' &&
+      existing.avatar_url &&
+      typeof this.supabaseService.deleteAvatar === 'function'
+    ) {
+      await this.supabaseService.deleteAvatar(existing.avatar_url);
+    }
+
+    await this.logSoftDeleteAudit({
+      adminId,
+      action: 'HARD_DELETE',
+      table: validTable,
+      recordId: id,
+      details: { deletedAt: existing.deleted_at },
+    });
+
+    return {
+      success: true,
+      message: `Record "${id}" permanently deleted from "${validTable}"`,
+    };
   }
 }

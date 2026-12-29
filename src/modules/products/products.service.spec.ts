@@ -399,13 +399,14 @@ describe('ProductsService', () => {
   });
 
   describe('remove', () => {
-    it('should delete product if caller is owner', async () => {
+    it('should soft-delete product if caller is owner and preserve storage image', async () => {
       const existingProduct = {
         id: 'prod-1',
         farmer_id: 'farmer-owner-uuid',
         image_url: 'https://cdn.example.com/product-images/test.jpg',
       };
 
+      const updateMock = jest.fn().mockReturnThis();
       const fromMock = jest.fn();
       fromMock.mockReturnValueOnce({
         select: jest.fn().mockReturnThis(),
@@ -415,7 +416,7 @@ describe('ProductsService', () => {
           .mockResolvedValue({ data: existingProduct, error: null }),
       });
       fromMock.mockReturnValueOnce({
-        delete: jest.fn().mockReturnThis(),
+        update: updateMock,
         eq: jest.fn().mockResolvedValue({ error: null }),
       });
 
@@ -427,9 +428,10 @@ describe('ProductsService', () => {
         success: true,
         message: 'Product deleted successfully',
       });
-      expect(supabaseMock.deleteProductImage).toHaveBeenCalledWith(
-        'https://cdn.example.com/product-images/test.jpg',
+      expect(updateMock).toHaveBeenCalledWith(
+        expect.objectContaining({ deleted_at: expect.any(String) }),
       );
+      expect(supabaseMock.deleteProductImage).not.toHaveBeenCalled();
     });
 
     it('should throw ForbiddenException if caller is not owner on delete', async () => {

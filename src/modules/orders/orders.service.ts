@@ -228,7 +228,13 @@ export class OrdersService {
         this.logger.error(
           `Escrow lock failed for order ${createdOrder.id}: ${err.message}`,
         );
-        await client.from('orders').delete().eq('id', createdOrder.id);
+        await client
+          .from('orders')
+          .update({
+            deleted_at: new Date().toISOString(),
+            status: 'cancelled',
+          })
+          .eq('id', createdOrder.id);
         throw err;
       }
     }

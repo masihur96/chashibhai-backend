@@ -396,6 +396,7 @@ export class NotificationsService {
           token: trimmedToken,
           device_type: dto.deviceType ?? null,
           updated_at: now,
+          deleted_at: null,
         },
         { onConflict: 'token' },
       );

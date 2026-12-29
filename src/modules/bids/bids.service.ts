@@ -188,6 +188,7 @@ export class BidsService {
       buyer_id: buyerId,
       amount,
       created_at: timestamp,
+      deleted_at: null,
     };
     if (reservationResult?.reservationId) {
       bidPayload.status = 'active';

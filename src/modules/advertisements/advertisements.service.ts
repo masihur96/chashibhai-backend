@@ -731,18 +731,15 @@ export class AdvertisementsService {
       throw new NotFoundException('Advertisement not found');
     }
 
+    const now = new Date().toISOString();
     const { error: deleteError } = await client
       .from('advertisements')
-      .delete()
+      .update({ deleted_at: now, is_active: false, updated_at: now })
       .eq('id', id);
 
     if (deleteError) {
       this.logger.error('Failed to delete advertisement', deleteError);
       throw new InternalServerErrorException('Failed to delete advertisement');
-    }
-
-    if (existing.banner_url) {
-      await this.supabaseService.deleteAdvertisementBanner(existing.banner_url);
     }
 
     return {

@@ -560,7 +560,7 @@ describe('GroupsService', () => {
             single: jest
               .fn()
               .mockResolvedValue({ data: mockMember, error: null }),
-            delete: jest.fn().mockReturnThis(),
+            update: jest.fn().mockReturnThis(),
           };
         }
         return {};
@@ -911,11 +911,11 @@ describe('GroupsService', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
-    it('should delete buying group and its related records by creator', async () => {
+    it('should soft-delete buying group and its related records by creator', async () => {
       const mockGroup = { id: 'grp-1', created_by: 'creator-1' };
       const eqMock = jest.fn().mockReturnThis();
-      const deleteChain = {
-        delete: jest.fn().mockReturnThis(),
+      const softDeleteChain = {
+        update: jest.fn().mockReturnThis(),
         eq: jest.fn().mockResolvedValue({ error: null }),
       };
 
@@ -925,9 +925,9 @@ describe('GroupsService', () => {
           eq: eqMock,
           single: jest.fn().mockResolvedValue({ data: mockGroup, error: null }),
         })
-        .mockReturnValueOnce(deleteChain)
-        .mockReturnValueOnce(deleteChain)
-        .mockReturnValueOnce(deleteChain);
+        .mockReturnValueOnce(softDeleteChain)
+        .mockReturnValueOnce(softDeleteChain)
+        .mockReturnValueOnce(softDeleteChain);
 
       const result = await service.remove('grp-1', 'creator-1');
 
@@ -938,12 +938,16 @@ describe('GroupsService', () => {
       expect(clientMock.from).toHaveBeenCalledWith('group_messages');
       expect(clientMock.from).toHaveBeenCalledWith('group_members');
       expect(clientMock.from).toHaveBeenCalledWith('buying_groups');
+      expect(softDeleteChain.update).toHaveBeenCalledTimes(3);
+      expect(softDeleteChain.update).toHaveBeenCalledWith(
+        expect.objectContaining({ deleted_at: expect.any(String) }),
+      );
     });
 
-    it('should allow admin to delete any buying group', async () => {
+    it('should allow admin to soft-delete any buying group', async () => {
       const mockGroup = { id: 'grp-1', created_by: 'creator-1' };
-      const deleteChain = {
-        delete: jest.fn().mockReturnThis(),
+      const softDeleteChain = {
+        update: jest.fn().mockReturnThis(),
         eq: jest.fn().mockResolvedValue({ error: null }),
       };
 
@@ -953,13 +957,14 @@ describe('GroupsService', () => {
           eq: jest.fn().mockReturnThis(),
           single: jest.fn().mockResolvedValue({ data: mockGroup, error: null }),
         })
-        .mockReturnValueOnce(deleteChain)
-        .mockReturnValueOnce(deleteChain)
-        .mockReturnValueOnce(deleteChain);
+        .mockReturnValueOnce(softDeleteChain)
+        .mockReturnValueOnce(softDeleteChain)
+        .mockReturnValueOnce(softDeleteChain);
 
       const result = await service.remove('grp-1', 'admin-1', 'ADMIN');
 
       expect(result.success).toBe(true);
+      expect(softDeleteChain.update).toHaveBeenCalledTimes(3);
     });
   });
 });

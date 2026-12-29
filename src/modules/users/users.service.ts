@@ -317,11 +317,15 @@ export class UsersService {
   }
 
   /**
-   * Delete a profile from Supabase profiles table
+   * Soft-delete a profile from Supabase profiles table
    */
   async deleteProfile(id: string) {
     const client = this.supabaseService.getAdminClient();
-    const { error } = await client.from('profiles').delete().eq('id', id);
+    const now = new Date().toISOString();
+    const { error } = await client
+      .from('profiles')
+      .update({ deleted_at: now, updated_at: now })
+      .eq('id', id);
 
     if (error) {
       this.logger.error(`Failed to delete profile ${id}`, error);
@@ -363,7 +367,9 @@ export class UsersService {
 
   async delete(id: string) {
     await this.deleteProfile(id);
-    return this.prisma.user.delete({ where: { id } }).catch(() => null);
+    return this.prisma.user
+      .update({ where: { id }, data: { deleted_at: new Date() } })
+      .catch(() => null);
   }
 
   async submitVerification(userId: string, nidUrl: string) {
