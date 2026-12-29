@@ -72,6 +72,9 @@ export class UsersController {
           isVerified: true,
           nidVerified: false,
           district: 'Bogura',
+          address: 'Sherpur Road, Bogura Sadar, Bogura',
+          latitude: 24.8465,
+          longitude: 89.3773,
           avatarUrl: 'https://cdn.example.com/avatar.jpg',
         },
       },
@@ -100,7 +103,8 @@ export class UsersController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @ApiOperation({
-    summary: 'Update own profile (Name, Avatar URL or Avatar File, District)',
+    summary:
+      'Update own profile (Name, Avatar URL or File, District, Address, Latitude, Longitude)',
   })
   @ApiConsumes('application/json', 'multipart/form-data')
   @ApiBody({
@@ -113,6 +117,12 @@ export class UsersController {
           example: 'https://cdn.example.com/avatar.jpg',
         },
         district: { type: 'string', example: 'Bogura' },
+        address: {
+          type: 'string',
+          example: 'Sherpur Road, Bogura Sadar, Bogura',
+        },
+        latitude: { type: 'number', example: 24.8465 },
+        longitude: { type: 'number', example: 89.3773 },
         file: {
           type: 'string',
           format: 'binary',
@@ -219,7 +229,7 @@ export class UsersController {
   @Get(':id')
   @ApiOperation({
     summary:
-      'Get public profile by ID (name, role, rating, rating_count, avatar_url)',
+      'Get public profile by ID (name, role, rating, rating_count, avatar_url, address, latitude, longitude)',
   })
   @ApiParam({ name: 'id', description: 'User UUID' })
   @ApiResponse({
@@ -235,6 +245,9 @@ export class UsersController {
           rating: 4.5,
           ratingCount: 10,
           avatarUrl: 'https://cdn.example.com/avatar.jpg',
+          address: 'Sherpur Road, Bogura Sadar, Bogura',
+          latitude: 24.8465,
+          longitude: 89.3773,
         },
       },
     },

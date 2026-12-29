@@ -169,7 +169,7 @@ export class AdminService {
     if (filter?.search) {
       const s = filter.search;
       query = query.or(
-        `name.ilike.%${s}%,phone.ilike.%${s}%,district.ilike.%${s}%`,
+        `name.ilike.%${s}%,phone.ilike.%${s}%,district.ilike.%${s}%,address.ilike.%${s}%`,
       );
     }
 
@@ -208,6 +208,15 @@ export class AdminService {
         ratingCount: Number(u.rating_count ?? 0),
         avatarUrl: u.avatar_url ?? null,
         district: u.district ?? null,
+        address: u.address ?? null,
+        latitude:
+          u.latitude !== undefined && u.latitude !== null
+            ? Number(u.latitude)
+            : null,
+        longitude:
+          u.longitude !== undefined && u.longitude !== null
+            ? Number(u.longitude)
+            : null,
         nidNumber: u.nid_number ?? null,
         createdAt: u.created_at,
       })),

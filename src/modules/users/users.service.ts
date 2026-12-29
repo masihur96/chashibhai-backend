@@ -26,6 +26,9 @@ export interface UserProfileResponse {
   isVerified: boolean;
   nidVerified: boolean;
   district: string | null;
+  address: string | null;
+  latitude: number | null;
+  longitude: number | null;
   avatarUrl: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
@@ -38,6 +41,9 @@ export interface PublicProfileResponse {
   rating: number;
   ratingCount: number;
   avatarUrl: string | null;
+  address: string | null;
+  latitude: number | null;
+  longitude: number | null;
 }
 
 @Injectable()
@@ -65,6 +71,15 @@ export class UsersService {
       isVerified: Boolean(profile.is_verified),
       nidVerified: Boolean(profile.nid_verified),
       district: profile.district ?? null,
+      address: profile.address ?? null,
+      latitude:
+        profile.latitude !== undefined && profile.latitude !== null
+          ? Number(profile.latitude)
+          : null,
+      longitude:
+        profile.longitude !== undefined && profile.longitude !== null
+          ? Number(profile.longitude)
+          : null,
       avatarUrl: profile.avatar_url ?? null,
       createdAt: profile.created_at ?? null,
       updatedAt: profile.updated_at ?? null,
@@ -108,6 +123,9 @@ export class UsersService {
         isVerified: prismaUser.is_verified ?? false,
         nidVerified: false,
         district: null,
+        address: null,
+        latitude: null,
+        longitude: null,
         avatarUrl: prismaUser.avatar ?? null,
       };
     }
@@ -124,7 +142,9 @@ export class UsersService {
     const { data: profile, error } = await excludeSoftDeleted(
       client
         .from('profiles')
-        .select('id, name, role, rating, rating_count, avatar_url')
+        .select(
+          'id, name, role, rating, rating_count, avatar_url, address, latitude, longitude',
+        )
         .eq('id', id),
     ).single();
 
@@ -145,6 +165,9 @@ export class UsersService {
         rating: prismaUser.rating ?? 0,
         ratingCount: 0,
         avatarUrl: prismaUser.avatar ?? null,
+        address: null,
+        latitude: null,
+        longitude: null,
       };
     }
 
@@ -155,6 +178,15 @@ export class UsersService {
       rating: Number(profile.rating ?? 0),
       ratingCount: Number(profile.rating_count ?? 0),
       avatarUrl: profile.avatar_url ?? null,
+      address: profile.address ?? null,
+      latitude:
+        profile.latitude !== undefined && profile.latitude !== null
+          ? Number(profile.latitude)
+          : null,
+      longitude:
+        profile.longitude !== undefined && profile.longitude !== null
+          ? Number(profile.longitude)
+          : null,
     };
   }
 
@@ -188,6 +220,20 @@ export class UsersService {
     }
     if (dto.district !== undefined) {
       updatePayload.district = dto.district;
+    }
+    if (dto.address !== undefined) {
+      const trimmedAddress = dto.address.trim();
+      updatePayload.address = trimmedAddress === '' ? null : trimmedAddress;
+    }
+
+    const latitude = dto.latitude ?? dto.lat;
+    if (latitude !== undefined) {
+      updatePayload.latitude = latitude;
+    }
+
+    const longitude = dto.longitude ?? dto.lng ?? dto.long;
+    if (longitude !== undefined) {
+      updatePayload.longitude = longitude;
     }
 
     const { data: updatedProfile, error } = await excludeSoftDeleted(
@@ -298,6 +344,9 @@ export class UsersService {
     role?: string;
     avatar_url?: string;
     district?: string;
+    address?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
   }) {
     const client = this.supabaseService.getAdminClient();
     const { data: created, error } = await client

@@ -115,6 +115,9 @@ describe('UsersService', () => {
         rating: 4.8,
         rating_count: 15,
         avatar_url: 'https://cdn.example.com/karim.jpg',
+        address: 'Bogura Sadar, Bogura',
+        latitude: 24.8465,
+        longitude: 89.3773,
       };
 
       supabaseMock.getAdminClient.mockReturnValue({
@@ -136,6 +139,9 @@ describe('UsersService', () => {
         rating: 4.8,
         ratingCount: 15,
         avatarUrl: 'https://cdn.example.com/karim.jpg',
+        address: 'Bogura Sadar, Bogura',
+        latitude: 24.8465,
+        longitude: 89.3773,
       });
     });
   });
@@ -171,6 +177,53 @@ describe('UsersService', () => {
 
       expect(result.name).toBe('Rafiq Ahmed Updated');
       expect(result.avatarUrl).toBe('https://cdn.example.com/new-avatar.jpg');
+    });
+
+    it('should update address, latitude, and longitude (including lat/long aliases)', async () => {
+      const updatedProfile = {
+        id: 'user-uuid-1',
+        name: 'Rafiq Ahmed',
+        phone: '01712345678',
+        role: 'farmer',
+        rating: 4.5,
+        wallet_balance: 1200.0,
+        is_verified: true,
+        district: 'Bogura',
+        address: 'Sherpur Road, Bogura Sadar',
+        latitude: 24.8465,
+        longitude: 89.3773,
+        avatar_url: null,
+      };
+
+      const updateMock = jest.fn().mockReturnThis();
+      supabaseMock.getAdminClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          update: updateMock,
+          eq: jest.fn().mockReturnThis(),
+          is: jest.fn().mockReturnThis(),
+          select: jest.fn().mockReturnThis(),
+          single: jest
+            .fn()
+            .mockResolvedValue({ data: updatedProfile, error: null }),
+        }),
+      });
+
+      const result = await service.updateProfile('user-uuid-1', {
+        lat: 24.8465,
+        long: 89.3773,
+        address: '  Sherpur Road, Bogura Sadar  ',
+      });
+
+      expect(updateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          latitude: 24.8465,
+          longitude: 89.3773,
+          address: 'Sherpur Road, Bogura Sadar',
+        }),
+      );
+      expect(result.latitude).toBe(24.8465);
+      expect(result.longitude).toBe(89.3773);
+      expect(result.address).toBe('Sherpur Road, Bogura Sadar');
     });
   });
 

@@ -1,4 +1,13 @@
-import { IsString, IsOptional, IsUrl, MaxLength } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsUrl,
+  MaxLength,
+  IsNumber,
+  Min,
+  Max,
+} from 'class-validator';
+import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 
 export class UpdateProfileDto {
@@ -46,4 +55,68 @@ export class UpdateProfileDto {
   @IsString()
   @MaxLength(100)
   district?: string;
+
+  @ApiPropertyOptional({
+    description: 'Full street/village address of the user',
+    example: 'Sherpur Road, Bogura Sadar, Bogura',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  address?: string;
+
+  @ApiPropertyOptional({
+    description: 'Geographic latitude (-90 to 90)',
+    example: 24.8465,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  latitude?: number;
+
+  @ApiPropertyOptional({
+    description: 'Geographic latitude alias (-90 to 90)',
+    example: 24.8465,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  lat?: number;
+
+  @ApiPropertyOptional({
+    description: 'Geographic longitude (-180 to 180)',
+    example: 89.3773,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  longitude?: number;
+
+  @ApiPropertyOptional({
+    description: 'Geographic longitude alias (-180 to 180)',
+    example: 89.3773,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  lng?: number;
+
+  @ApiPropertyOptional({
+    description: 'Geographic longitude alias (-180 to 180)',
+    example: 89.3773,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  long?: number;
 }
