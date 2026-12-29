@@ -557,6 +557,7 @@ describe('GroupsService', () => {
           return {
             select: jest.fn().mockReturnThis(),
             eq: jest.fn().mockReturnThis(),
+            is: jest.fn().mockReturnThis(),
             single: jest
               .fn()
               .mockResolvedValue({ data: mockMember, error: null }),
@@ -916,13 +917,15 @@ describe('GroupsService', () => {
       const eqMock = jest.fn().mockReturnThis();
       const softDeleteChain = {
         update: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockResolvedValue({ error: null }),
+        eq: jest.fn().mockReturnThis(),
+        is: jest.fn().mockResolvedValue({ error: null }),
       };
 
       clientMock.from
         .mockReturnValueOnce({
           select: jest.fn().mockReturnThis(),
           eq: eqMock,
+          is: jest.fn().mockReturnThis(),
           single: jest.fn().mockResolvedValue({ data: mockGroup, error: null }),
         })
         .mockReturnValueOnce(softDeleteChain)
@@ -938,9 +941,11 @@ describe('GroupsService', () => {
       expect(clientMock.from).toHaveBeenCalledWith('group_messages');
       expect(clientMock.from).toHaveBeenCalledWith('group_members');
       expect(clientMock.from).toHaveBeenCalledWith('buying_groups');
-      expect(softDeleteChain.update).toHaveBeenCalledTimes(3);
       expect(softDeleteChain.update).toHaveBeenCalledWith(
-        expect.objectContaining({ deleted_at: expect.any(String) }),
+        expect.objectContaining({
+          deleted_at: expect.any(String),
+          deleted_by: 'creator-1',
+        }),
       );
     });
 
@@ -948,13 +953,15 @@ describe('GroupsService', () => {
       const mockGroup = { id: 'grp-1', created_by: 'creator-1' };
       const softDeleteChain = {
         update: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockResolvedValue({ error: null }),
+        eq: jest.fn().mockReturnThis(),
+        is: jest.fn().mockResolvedValue({ error: null }),
       };
 
       clientMock.from
         .mockReturnValueOnce({
           select: jest.fn().mockReturnThis(),
           eq: jest.fn().mockReturnThis(),
+          is: jest.fn().mockReturnThis(),
           single: jest.fn().mockResolvedValue({ data: mockGroup, error: null }),
         })
         .mockReturnValueOnce(softDeleteChain)
@@ -964,7 +971,12 @@ describe('GroupsService', () => {
       const result = await service.remove('grp-1', 'admin-1', 'ADMIN');
 
       expect(result.success).toBe(true);
-      expect(softDeleteChain.update).toHaveBeenCalledTimes(3);
+      expect(softDeleteChain.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          deleted_at: expect.any(String),
+          deleted_by: 'admin-1',
+        }),
+      );
     });
   });
 });

@@ -15,6 +15,10 @@ import { ProductsService } from '../products/products.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { QueryOrderDto } from './dto/query-order.dto';
 import { InvoiceDto } from './dto/invoice.dto';
+import {
+  buildSoftDeletePayload,
+  excludeSoftDeleted,
+} from '../../common/soft-delete/soft-delete.helper';
 
 export interface CreateOrderInput {
   buyerId: string;
@@ -228,13 +232,14 @@ export class OrdersService {
         this.logger.error(
           `Escrow lock failed for order ${createdOrder.id}: ${err.message}`,
         );
-        await client
-          .from('orders')
-          .update({
-            deleted_at: new Date().toISOString(),
-            status: 'cancelled',
-          })
-          .eq('id', createdOrder.id);
+        await excludeSoftDeleted(
+          client
+            .from('orders')
+            .update(
+              buildSoftDeletePayload(input.buyerId, { table: 'orders' }),
+            )
+            .eq('id', createdOrder.id),
+        );
         throw err;
       }
     }
@@ -262,13 +267,15 @@ export class OrdersService {
   async findMyOrders(userId: string, query?: QueryOrderDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let dbQuery = client
-      .from('orders')
-      .select(
-        '*, products:supply_id(*), demand_posts:demand_id(*), buyer:buyer_id(id, name, phone, avatar_url, district), farmer:farmer_id(id, name, phone, avatar_url, district)',
-        { count: 'exact' },
-      )
-      .or(`buyer_id.eq.${userId},farmer_id.eq.${userId}`);
+    let dbQuery = excludeSoftDeleted(
+      client
+        .from('orders')
+        .select(
+          '*, products:supply_id(*), demand_posts:demand_id(*), buyer:buyer_id(id, name, phone, avatar_url, district), farmer:farmer_id(id, name, phone, avatar_url, district)',
+          { count: 'exact' },
+        )
+        .or(`buyer_id.eq.${userId},farmer_id.eq.${userId}`),
+    );
 
     if (query?.status && query.status !== 'all') {
       dbQuery = dbQuery.eq('status', query.status);
@@ -311,13 +318,14 @@ export class OrdersService {
   ): Promise<FormattedOrder> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data, error } = await client
-      .from('orders')
-      .select(
-        '*, products:supply_id(*), demand_posts:demand_id(*), buyer:buyer_id(id, name, phone, avatar_url, district), farmer:farmer_id(id, name, phone, avatar_url, district)',
-      )
-      .eq('id', orderId)
-      .single();
+    const { data, error } = await excludeSoftDeleted(
+      client
+        .from('orders')
+        .select(
+          '*, products:supply_id(*), demand_posts:demand_id(*), buyer:buyer_id(id, name, phone, avatar_url, district), farmer:farmer_id(id, name, phone, avatar_url, district)',
+        )
+        .eq('id', orderId),
+    ).single();
 
     if (error || !data) {
       throw new NotFoundException(`Order with ID "${orderId}" not found`);
@@ -346,11 +354,9 @@ export class OrdersService {
   ): Promise<FormattedOrder> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: order, error: findError } = await client
-      .from('orders')
-      .select('*')
-      .eq('id', orderId)
-      .single();
+    const { data: order, error: findError } = await excludeSoftDeleted(
+      client.from('orders').select('*').eq('id', orderId),
+    ).single();
 
     if (findError || !order) {
       throw new NotFoundException(`Order with ID "${orderId}" not found`);
@@ -406,11 +412,9 @@ export class OrdersService {
   ): Promise<FormattedOrder> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: order, error: findError } = await client
-      .from('orders')
-      .select('*')
-      .eq('id', orderId)
-      .single();
+    const { data: order, error: findError } = await excludeSoftDeleted(
+      client.from('orders').select('*').eq('id', orderId),
+    ).single();
 
     if (findError || !order) {
       throw new NotFoundException(`Order with ID "${orderId}" not found`);
@@ -489,11 +493,9 @@ export class OrdersService {
   ): Promise<FormattedOrder> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: order, error: findError } = await client
-      .from('orders')
-      .select('*')
-      .eq('id', orderId)
-      .single();
+    const { data: order, error: findError } = await excludeSoftDeleted(
+      client.from('orders').select('*').eq('id', orderId),
+    ).single();
 
     if (findError || !order) {
       throw new NotFoundException(`Order with ID "${orderId}" not found`);
@@ -620,13 +622,14 @@ export class OrdersService {
   ): Promise<InvoiceDto> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: order, error } = await client
-      .from('orders')
-      .select(
-        '*, products:supply_id(*), demand_posts:demand_id(*), buyer:buyer_id(*), farmer:farmer_id(*)',
-      )
-      .eq('id', orderId)
-      .single();
+    const { data: order, error } = await excludeSoftDeleted(
+      client
+        .from('orders')
+        .select(
+          '*, products:supply_id(*), demand_posts:demand_id(*), buyer:buyer_id(*), farmer:farmer_id(*)',
+        )
+        .eq('id', orderId),
+    ).single();
 
     if (error || !order) {
       throw new NotFoundException(`Order with ID "${orderId}" not found`);
@@ -683,6 +686,70 @@ export class OrdersService {
       commission,
       totalAmount: subtotal,
       paymentStatus: order.status === 'delivered' ? 'settled' : 'escrow_held',
+    };
+  }
+
+  // ─── 8. Soft-Delete Order (Participant or Admin) ────────────────────────────
+
+  async remove(
+    orderId: string,
+    userId: string,
+    userRole?: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: order, error: findError } = await excludeSoftDeleted(
+      client.from('orders').select('*').eq('id', orderId),
+    ).single();
+
+    if (findError || !order) {
+      throw new NotFoundException(`Order with ID "${orderId}" not found`);
+    }
+
+    const isParticipant =
+      order.buyer_id === userId ||
+      order.farmer_id === userId ||
+      userRole?.toUpperCase() === 'ADMIN';
+
+    if (!isParticipant) {
+      throw new ForbiddenException(
+        'Access denied: You are not a participant in this order',
+      );
+    }
+
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+    const deletableStatuses = new Set(['cancelled', 'delivered', 'completed']);
+
+    if (!isAdmin && !deletableStatuses.has(String(order.status ?? ''))) {
+      throw new BadRequestException(
+        `Cannot delete an active order with status "${order.status}". Cancel or complete the order first.`,
+      );
+    }
+
+    if (
+      order.escrow_status === 'locked' &&
+      !deletableStatuses.has(String(order.status ?? ''))
+    ) {
+      throw new BadRequestException(
+        'Cannot delete an order while escrow funds are still locked. Release or refund escrow first.',
+      );
+    }
+
+    const { error: deleteErr } = await excludeSoftDeleted(
+      client
+        .from('orders')
+        .update(buildSoftDeletePayload(userId, { table: 'orders' }))
+        .eq('id', orderId),
+    );
+
+    if (deleteErr) {
+      this.logger.error(`Failed to soft-delete order ${orderId}`, deleteErr);
+      throw new InternalServerErrorException('Failed to delete order');
+    }
+
+    return {
+      success: true,
+      message: 'Order deleted successfully',
     };
   }
 }

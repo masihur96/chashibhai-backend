@@ -325,13 +325,19 @@ export class AdvertisementsController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN)
-  @ApiOperation({ summary: 'Delete an advertisement banner (Admin only)' })
+  @ApiOperation({ summary: 'Soft-delete an advertisement banner (Admin only)' })
   @ApiParam({ name: 'id', description: 'Advertisement UUID' })
   @ApiResponse({
     status: HttpStatus.OK,
     description: 'Advertisement banner deleted successfully.',
   })
-  async remove(@Param('id') id: string) {
-    return this.advertisementsService.remove(id);
+  async remove(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    const adminId = user?.supabaseId || user?.sub || user?.id;
+    return adminId
+      ? this.advertisementsService.remove(id, adminId)
+      : this.advertisementsService.remove(id);
   }
 }

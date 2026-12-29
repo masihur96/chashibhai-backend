@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Patch,
+  Delete,
   Body,
   Param,
   Query,
@@ -251,5 +252,23 @@ export class OrdersController {
   @ApiParam({ name: 'id', description: 'Order UUID' })
   async rejectPost(@Param('id') id: string, @CurrentUser() user: any) {
     return this.cancel(id, user);
+  }
+
+  // ─── 7. DELETE /:id (Soft-Delete Order, Participant or Admin) ───────────────
+
+  @Delete(':id')
+  @UseGuards(OrderParticipantGuard)
+  @ApiOperation({
+    summary:
+      'Soft-delete a completed, delivered, or cancelled order (Participant or Admin)',
+  })
+  @ApiParam({ name: 'id', description: 'Order UUID' })
+  @ApiResponse({
+    status: 200,
+    description: 'Order soft-deleted successfully.',
+  })
+  async remove(@Param('id') id: string, @CurrentUser() user: any) {
+    const { userId, role } = this.extractUser(user);
+    return this.ordersService.remove(id, userId, role);
   }
 }

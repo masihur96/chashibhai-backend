@@ -3,6 +3,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { Injectable, UnauthorizedException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SupabaseService } from '../supabase/supabase.service';
+import { excludeSoftDeleted } from '../../common/soft-delete/soft-delete.helper';
 
 export interface JwtPayload {
   sub: string; // Supabase user UUID
@@ -39,11 +40,12 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
 
     // Optionally fetch fresh role from profiles in case it was updated
     const client = this.supabaseService.getAdminClient();
-    const { data: profile, error } = await client
-      .from('profiles')
-      .select('role, is_verified, nid_verified')
-      .eq('id', payload.sub)
-      .single();
+    const { data: profile, error } = await excludeSoftDeleted(
+      client
+        .from('profiles')
+        .select('role, is_verified, nid_verified')
+        .eq('id', payload.sub),
+    ).single();
 
     if (error || !profile) {
       this.logger.warn(`Profile not found for sub=${payload.sub}`);

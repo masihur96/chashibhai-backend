@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Patch,
+  Delete,
   Body,
   Param,
   UseGuards,
@@ -224,5 +225,44 @@ export class NegotiationsController {
   @ApiOperation({ summary: 'Alias POST /:id/reject' })
   async rejectPost(@Param('id') id: string, @CurrentUser() user: any) {
     return this.rejectPatch(id, user);
+  }
+
+  // ─── 7. DELETE /:id/offers/:offerId (Soft-Delete Offer) ────────────────────
+
+  @Delete(':id/offers/:offerId')
+  @UseGuards(NegotiationParticipantGuard)
+  @ApiOperation({
+    summary: 'Soft-delete a negotiation offer (Offer sender or Admin)',
+  })
+  @ApiParam({ name: 'id', description: 'Negotiation UUID' })
+  @ApiParam({ name: 'offerId', description: 'Offer UUID' })
+  @ApiResponse({
+    status: 200,
+    description: 'Negotiation offer soft-deleted successfully.',
+  })
+  async removeOffer(
+    @Param('id') id: string,
+    @Param('offerId') offerId: string,
+    @CurrentUser() user: any,
+  ) {
+    const { userId, role } = this.extractUser(user);
+    return this.negotiationsService.removeOffer(id, offerId, userId, role);
+  }
+
+  // ─── 8. DELETE /:id (Soft-Delete Negotiation) ──────────────────────────────
+
+  @Delete(':id')
+  @UseGuards(NegotiationParticipantGuard)
+  @ApiOperation({
+    summary: 'Soft-delete a negotiation and its offers (Participant or Admin)',
+  })
+  @ApiParam({ name: 'id', description: 'Negotiation UUID' })
+  @ApiResponse({
+    status: 200,
+    description: 'Negotiation soft-deleted successfully.',
+  })
+  async remove(@Param('id') id: string, @CurrentUser() user: any) {
+    const { userId, role } = this.extractUser(user);
+    return this.negotiationsService.remove(id, userId, role);
   }
 }

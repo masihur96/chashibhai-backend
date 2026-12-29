@@ -10,6 +10,10 @@ import { SupabaseService } from '../supabase/supabase.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { CreateReviewDto, QueryReviewDto } from './dto';
+import {
+  buildSoftDeletePayload,
+  excludeSoftDeleted,
+} from '../../common/soft-delete/soft-delete.helper';
 
 export interface FormattedReview {
   id: string;
@@ -102,11 +106,12 @@ export class ReviewsService {
     }
 
     // 1. Verify order exists and has status = 'delivered'
-    const { data: order, error: orderErr } = await client
-      .from('orders')
-      .select('id, buyer_id, farmer_id, status')
-      .eq('id', orderId)
-      .single();
+    const { data: order, error: orderErr } = await excludeSoftDeleted(
+      client
+        .from('orders')
+        .select('id, buyer_id, farmer_id, status')
+        .eq('id', orderId),
+    ).single();
 
     if (orderErr || !order) {
       throw new NotFoundException(`Order with ID "${orderId}" not found`);
@@ -136,35 +141,52 @@ export class ReviewsService {
       );
     }
 
-    // 4. Check for duplicate review (UNIQUE constraint enforcement)
+    // 4. Check for duplicate review (revive if previously soft-deleted)
     const { data: existingReview } = await client
       .from('reviews')
-      .select('id')
+      .select('id, deleted_at')
       .eq('reviewer_id', reviewerId)
       .eq('order_id', orderId)
       .maybeSingle();
 
-    if (existingReview) {
+    if (existingReview && !existingReview.deleted_at) {
       throw new BadRequestException(
         'You have already submitted a review for this order',
       );
     }
 
-    // 5. Insert review
-    const { data: insertedReview, error: insertErr } = await client
-      .from('reviews')
-      .insert({
-        reviewer_id: reviewerId,
-        reviewee_id: revieweeId,
-        order_id: orderId,
-        rating,
-        comment,
-        created_at: new Date().toISOString(),
-      })
-      .select(
-        '*, reviewer:reviewer_id(id, name, avatar_url, role), reviewee:reviewee_id(id, name, avatar_url, role)',
-      )
-      .single();
+    // 5. Insert or revive soft-deleted review
+    const writeQuery = existingReview?.deleted_at
+      ? client
+          .from('reviews')
+          .update({
+            rating,
+            comment,
+            deleted_at: null,
+            deleted_by: null,
+            created_at: new Date().toISOString(),
+          })
+          .eq('id', existingReview.id)
+          .select(
+            '*, reviewer:reviewer_id(id, name, avatar_url, role), reviewee:reviewee_id(id, name, avatar_url, role)',
+          )
+          .single()
+      : client
+          .from('reviews')
+          .insert({
+            reviewer_id: reviewerId,
+            reviewee_id: revieweeId,
+            order_id: orderId,
+            rating,
+            comment,
+            created_at: new Date().toISOString(),
+          })
+          .select(
+            '*, reviewer:reviewer_id(id, name, avatar_url, role), reviewee:reviewee_id(id, name, avatar_url, role)',
+          )
+          .single();
+
+    const { data: insertedReview, error: insertErr } = await writeQuery;
 
     if (insertErr || !insertedReview) {
       this.logger.error('Failed to create review', insertErr);
@@ -186,11 +208,12 @@ export class ReviewsService {
         `RPC update_user_rating failed, executing query fallback: ${e.message}`,
       );
 
-      const { data: profile } = await client
-        .from('profiles')
-        .select('rating, rating_count')
-        .eq('id', revieweeId)
-        .single();
+      const { data: profile } = await excludeSoftDeleted(
+        client
+          .from('profiles')
+          .select('rating, rating_count')
+          .eq('id', revieweeId),
+      ).single();
 
       if (profile) {
         const currentRating = Number(profile.rating ?? 0.0);
@@ -229,28 +252,31 @@ export class ReviewsService {
     const client = this.supabaseService.getAdminClient();
 
     // 1. Fetch user profile
-    const { data: profile, error: profErr } = await client
-      .from('profiles')
-      .select('id, name, role, rating, rating_count, avatar_url')
-      .eq('id', userId)
-      .single();
+    const { data: profile, error: profErr } = await excludeSoftDeleted(
+      client
+        .from('profiles')
+        .select('id, name, role, rating, rating_count, avatar_url')
+        .eq('id', userId),
+    ).single();
 
     if (profErr || !profile) {
       throw new NotFoundException(`User with ID "${userId}" not found`);
     }
 
-    // 2. Fetch paginated reviews
+    // 2. Fetch paginated active reviews
     const page = query?.page && query.page > 0 ? query.page : 1;
     const limit = query?.limit && query.limit > 0 ? query.limit : 10;
     const from = (page - 1) * limit;
     const to = from + limit - 1;
 
-    const { data, count, error } = await client
-      .from('reviews')
-      .select('*, reviewer:reviewer_id(id, name, avatar_url, role)', {
-        count: 'exact',
-      })
-      .eq('reviewee_id', userId)
+    const { data, count, error } = await excludeSoftDeleted(
+      client
+        .from('reviews')
+        .select('*, reviewer:reviewer_id(id, name, avatar_url, role)', {
+          count: 'exact',
+        })
+        .eq('reviewee_id', userId),
+    )
       .order('created_at', { ascending: false })
       .range(from, to);
 
@@ -287,24 +313,23 @@ export class ReviewsService {
     const client = this.supabaseService.getAdminClient();
 
     // 1. Verify order exists
-    const { data: order, error: orderErr } = await client
-      .from('orders')
-      .select('id, status')
-      .eq('id', orderId)
-      .single();
+    const { data: order, error: orderErr } = await excludeSoftDeleted(
+      client.from('orders').select('id, status').eq('id', orderId),
+    ).single();
 
     if (orderErr || !order) {
       throw new NotFoundException(`Order with ID "${orderId}" not found`);
     }
 
-    // 2. Fetch reviews
-    const { data, error } = await client
-      .from('reviews')
-      .select(
-        '*, reviewer:reviewer_id(id, name, avatar_url, role), reviewee:reviewee_id(id, name, avatar_url, role)',
-      )
-      .eq('order_id', orderId)
-      .order('created_at', { ascending: false });
+    // 2. Fetch active reviews
+    const { data, error } = await excludeSoftDeleted(
+      client
+        .from('reviews')
+        .select(
+          '*, reviewer:reviewer_id(id, name, avatar_url, role), reviewee:reviewee_id(id, name, avatar_url, role)',
+        )
+        .eq('order_id', orderId),
+    ).order('created_at', { ascending: false });
 
     if (error) {
       this.logger.error(`Failed to fetch reviews for order ${orderId}`, error);
@@ -314,5 +339,89 @@ export class ReviewsService {
     }
 
     return (data || []).map((row) => this.formatReview(row));
+  }
+
+  // ─── 4. Soft-Delete Review (Reviewer or Admin) ──────────────────────────────
+
+  async remove(
+    id: string,
+    userId: string,
+    userRole?: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: existing, error: findErr } = await excludeSoftDeleted(
+      client.from('reviews').select('*').eq('id', id),
+    ).single();
+
+    if (findErr || !existing) {
+      throw new NotFoundException(`Review with ID "${id}" not found`);
+    }
+
+    const isOwner = existing.reviewer_id === userId;
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+
+    if (!isOwner && !isAdmin) {
+      throw new ForbiddenException(
+        'You do not have permission to delete this review',
+      );
+    }
+
+    const { error: deleteErr } = await excludeSoftDeleted(
+      client
+        .from('reviews')
+        .update(buildSoftDeletePayload(userId, { table: 'reviews' }))
+        .eq('id', id),
+    );
+
+    if (deleteErr) {
+      this.logger.error(`Failed to soft-delete review ${id}`, deleteErr);
+      throw new InternalServerErrorException('Failed to delete review');
+    }
+
+    // Recalculate reviewee's rating from remaining active reviews (best effort)
+    try {
+      const { data: remainingReviews } = await excludeSoftDeleted(
+        client
+          .from('reviews')
+          .select('rating')
+          .eq('reviewee_id', existing.reviewee_id),
+      );
+
+      if (Array.isArray(remainingReviews)) {
+        const count = remainingReviews.length;
+        const avg =
+          count > 0
+            ? Number(
+                (
+                  remainingReviews.reduce(
+                    (sum: number, r: any) => sum + Number(r.rating ?? 0),
+                    0,
+                  ) / count
+                ).toFixed(2),
+              )
+            : 0;
+
+        await excludeSoftDeleted(
+          client
+            .from('profiles')
+            .update({
+              rating: avg,
+              rating_count: count,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', existing.reviewee_id),
+        );
+      }
+    } catch (recalcErr: any) {
+      this.logger.warn(
+        `Could not recalculate rating for ${existing.reviewee_id}: ${recalcErr.message}`,
+      );
+    }
+
+    return {
+      success: true,
+      message: 'Review deleted successfully',
+    };
   }
 }

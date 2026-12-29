@@ -13,6 +13,11 @@ import { CreateDemandDto, DemandTradeType } from './dto/create-demand.dto';
 import { UpdateDemandDto } from './dto/update-demand.dto';
 import { QueryDemandDto } from './dto/query-demand.dto';
 import { CreateDemandOfferDto } from './dto/create-demand-offer.dto';
+import {
+  buildSoftDeletePayload,
+  excludeSoftDeleted,
+  filterActiveRows,
+} from '../../common/soft-delete/soft-delete.helper';
 
 export interface FormattedDemand {
   id: string;
@@ -77,7 +82,7 @@ export class DemandsService {
           }
         : undefined,
       offersCount: Array.isArray(raw.demand_offers)
-        ? raw.demand_offers.length
+        ? filterActiveRows(raw.demand_offers).length
         : undefined,
     };
   }
@@ -192,12 +197,14 @@ export class DemandsService {
   async findAll(query: QueryDemandDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let dbQuery = client
-      .from('demand_posts')
-      .select(
-        '*, profiles:buyer_id(id, name, phone, rating, avatar_url, district), demand_offers(id)',
-        { count: 'exact' },
-      );
+    let dbQuery = excludeSoftDeleted(
+      client
+        .from('demand_posts')
+        .select(
+          '*, profiles:buyer_id(id, name, phone, rating, avatar_url, district), demand_offers(id, deleted_at)',
+          { count: 'exact' },
+        ),
+    );
 
     if (query.status && query.status !== 'all') {
       dbQuery = dbQuery.eq('status', query.status);
@@ -258,10 +265,12 @@ export class DemandsService {
   async findMyDemands(buyerId: string, query: QueryDemandDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let dbQuery = client
-      .from('demand_posts')
-      .select('*, demand_offers(id)', { count: 'exact' })
-      .eq('buyer_id', buyerId);
+    let dbQuery = excludeSoftDeleted(
+      client
+        .from('demand_posts')
+        .select('*, demand_offers(id, deleted_at)', { count: 'exact' })
+        .eq('buyer_id', buyerId),
+    );
 
     if (query.status && query.status !== 'all') {
       dbQuery = dbQuery.eq('status', query.status);
@@ -305,19 +314,23 @@ export class DemandsService {
   async findOne(id: string): Promise<FormattedDemand> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data, error } = await client
-      .from('demand_posts')
-      .select(
-        '*, profiles:buyer_id(id, name, phone, rating, avatar_url, district), demand_offers(*)',
-      )
-      .eq('id', id)
-      .single();
+    const { data, error } = await excludeSoftDeleted(
+      client
+        .from('demand_posts')
+        .select(
+          '*, profiles:buyer_id(id, name, phone, rating, avatar_url, district), demand_offers(*)',
+        )
+        .eq('id', id),
+    ).single();
 
     if (error || !data) {
       throw new NotFoundException(`Demand with ID "${id}" not found`);
     }
 
-    return this.formatDemand(data);
+    return this.formatDemand({
+      ...data,
+      demand_offers: filterActiveRows(data.demand_offers),
+    });
   }
 
   // ─── 5. Update Demand (Owner Buyer Only) ─────────────────────────────────────
@@ -330,11 +343,9 @@ export class DemandsService {
   ): Promise<FormattedDemand> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: existing, error: findError } = await client
-      .from('demand_posts')
-      .select('*')
-      .eq('id', id)
-      .single();
+    const { data: existing, error: findError } = await excludeSoftDeleted(
+      client.from('demand_posts').select('*').eq('id', id),
+    ).single();
 
     if (findError || !existing) {
       throw new NotFoundException(`Demand with ID "${id}" not found`);
@@ -381,10 +392,9 @@ export class DemandsService {
     const imageUrl = dto.imageUrl ?? dto.image_url;
     if (imageUrl !== undefined) updatePayload.image_url = imageUrl;
 
-    const { data: updated, error: updateError } = await client
-      .from('demand_posts')
-      .update(updatePayload)
-      .eq('id', id)
+    const { data: updated, error: updateError } = await excludeSoftDeleted(
+      client.from('demand_posts').update(updatePayload).eq('id', id),
+    )
       .select()
       .single();
 
@@ -396,16 +406,14 @@ export class DemandsService {
     return this.formatDemand(updated);
   }
 
-  // ─── 6. Delete Demand (Owner Buyer Only) ─────────────────────────────────────
+  // ─── 6. Soft-Delete Demand (Owner Buyer or Admin) ────────────────────────────
 
   async remove(id: string, userId: string, userRole?: string) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: existing, error: findError } = await client
-      .from('demand_posts')
-      .select('*')
-      .eq('id', id)
-      .single();
+    const { data: existing, error: findError } = await excludeSoftDeleted(
+      client.from('demand_posts').select('*').eq('id', id),
+    ).single();
 
     if (findError || !existing) {
       throw new NotFoundException(`Demand with ID "${id}" not found`);
@@ -420,19 +428,95 @@ export class DemandsService {
       );
     }
 
-    const { error: deleteError } = await client
-      .from('demand_posts')
-      .update({ deleted_at: new Date().toISOString() })
-      .eq('id', id);
+    const softDeletePayload = buildSoftDeletePayload(userId, {
+      table: 'demand_posts',
+    });
+
+    const { error: deleteError } = await excludeSoftDeleted(
+      client.from('demand_posts').update(softDeletePayload).eq('id', id),
+    );
 
     if (deleteError) {
       this.logger.error(`Failed to delete demand ${id}`, deleteError);
       throw new InternalServerErrorException('Failed to delete demand post');
     }
 
+    // Cascade soft-delete to associated active offers
+    await excludeSoftDeleted(
+      client
+        .from('demand_offers')
+        .update(
+          buildSoftDeletePayload(userId, {
+            table: 'demand_offers',
+            now: softDeletePayload.deleted_at as string,
+          }),
+        )
+        .eq('demand_id', id),
+    );
+
     return {
       success: true,
       message: 'Demand post deleted successfully',
+    };
+  }
+
+  // ─── 6b. Soft-Delete Demand Offer (Offer Farmer or Admin) ───────────────────
+
+  async removeOffer(
+    demandId: string,
+    offerId: string,
+    userId: string,
+    userRole?: string,
+  ) {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: offer, error: offerError } = await excludeSoftDeleted(
+      client
+        .from('demand_offers')
+        .select('*')
+        .eq('id', offerId)
+        .eq('demand_id', demandId),
+    ).single();
+
+    if (offerError || !offer) {
+      throw new NotFoundException(
+        `Offer with ID "${offerId}" not found for demand "${demandId}"`,
+      );
+    }
+
+    const isOwner = offer.farmer_id === userId;
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+
+    if (!isOwner && !isAdmin) {
+      throw new ForbiddenException(
+        'You do not have permission to delete this demand offer',
+      );
+    }
+
+    if (offer.status === 'accepted' && !isAdmin) {
+      throw new BadRequestException(
+        'Cannot delete an offer that has already been accepted',
+      );
+    }
+
+    const { error: deleteError } = await excludeSoftDeleted(
+      client
+        .from('demand_offers')
+        .update(buildSoftDeletePayload(userId, { table: 'demand_offers' }))
+        .eq('id', offerId),
+    );
+
+    if (deleteError) {
+      this.logger.error(
+        `Failed to delete demand offer ${offerId}`,
+        deleteError,
+      );
+      throw new InternalServerErrorException('Failed to delete demand offer');
+    }
+
+    return {
+      success: true,
+      message: 'Demand offer deleted successfully',
     };
   }
 
@@ -450,11 +534,9 @@ export class DemandsService {
       throw new BadRequestException('A valid positive offerPrice is required');
     }
 
-    const { data: demand, error: demError } = await client
-      .from('demand_posts')
-      .select('*')
-      .eq('id', demandId)
-      .single();
+    const { data: demand, error: demError } = await excludeSoftDeleted(
+      client.from('demand_posts').select('*').eq('id', demandId),
+    ).single();
 
     if (demError || !demand) {
       throw new NotFoundException(`Demand with ID "${demandId}" not found`);
@@ -515,11 +597,9 @@ export class DemandsService {
   ): Promise<FormattedDemandOffer[]> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: demand, error: demError } = await client
-      .from('demand_posts')
-      .select('*')
-      .eq('id', demandId)
-      .single();
+    const { data: demand, error: demError } = await excludeSoftDeleted(
+      client.from('demand_posts').select('*').eq('id', demandId),
+    ).single();
 
     if (demError || !demand) {
       throw new NotFoundException(`Demand with ID "${demandId}" not found`);
@@ -534,13 +614,14 @@ export class DemandsService {
       );
     }
 
-    const { data: offers, error: offersError } = await client
-      .from('demand_offers')
-      .select(
-        '*, profiles:farmer_id(id, name, phone, rating, avatar_url, district)',
-      )
-      .eq('demand_id', demandId)
-      .order('offer_price', { ascending: true });
+    const { data: offers, error: offersError } = await excludeSoftDeleted(
+      client
+        .from('demand_offers')
+        .select(
+          '*, profiles:farmer_id(id, name, phone, rating, avatar_url, district)',
+        )
+        .eq('demand_id', demandId),
+    ).order('offer_price', { ascending: true });
 
     if (offersError) {
       this.logger.error(
@@ -565,11 +646,9 @@ export class DemandsService {
   ) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: demand, error: demError } = await client
-      .from('demand_posts')
-      .select('*')
-      .eq('id', demandId)
-      .single();
+    const { data: demand, error: demError } = await excludeSoftDeleted(
+      client.from('demand_posts').select('*').eq('id', demandId),
+    ).single();
 
     if (demError || !demand) {
       throw new NotFoundException(`Demand with ID "${demandId}" not found`);
@@ -595,12 +674,13 @@ export class DemandsService {
       );
     }
 
-    const { data: offer, error: offerError } = await client
-      .from('demand_offers')
-      .select('*')
-      .eq('id', offerId)
-      .eq('demand_id', demandId)
-      .single();
+    const { data: offer, error: offerError } = await excludeSoftDeleted(
+      client
+        .from('demand_offers')
+        .select('*')
+        .eq('id', offerId)
+        .eq('demand_id', demandId),
+    ).single();
 
     if (offerError || !offer) {
       throw new NotFoundException(
@@ -662,11 +742,9 @@ export class DemandsService {
   ) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: demand, error: demError } = await client
-      .from('demand_posts')
-      .select('*')
-      .eq('id', demandId)
-      .single();
+    const { data: demand, error: demError } = await excludeSoftDeleted(
+      client.from('demand_posts').select('*').eq('id', demandId),
+    ).single();
 
     if (demError || !demand) {
       throw new NotFoundException(`Demand with ID "${demandId}" not found`);
@@ -686,12 +764,13 @@ export class DemandsService {
       );
     }
 
-    const { data: offer, error: offerError } = await client
-      .from('demand_offers')
-      .select('*')
-      .eq('id', offerId)
-      .eq('demand_id', demandId)
-      .single();
+    const { data: offer, error: offerError } = await excludeSoftDeleted(
+      client
+        .from('demand_offers')
+        .select('*')
+        .eq('id', offerId)
+        .eq('demand_id', demandId),
+    ).single();
 
     if (offerError || !offer) {
       throw new NotFoundException(
@@ -732,11 +811,9 @@ export class DemandsService {
   ) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: demand, error: demError } = await client
-      .from('demand_posts')
-      .select('*')
-      .eq('id', demandId)
-      .single();
+    const { data: demand, error: demError } = await excludeSoftDeleted(
+      client.from('demand_posts').select('*').eq('id', demandId),
+    ).single();
 
     if (demError || !demand) {
       throw new NotFoundException(`Demand with ID "${demandId}" not found`);
@@ -768,12 +845,13 @@ export class DemandsService {
       );
     }
 
-    const { data: offer, error: offerError } = await client
-      .from('demand_offers')
-      .select('*')
-      .eq('id', targetOfferId)
-      .eq('demand_id', demandId)
-      .single();
+    const { data: offer, error: offerError } = await excludeSoftDeleted(
+      client
+        .from('demand_offers')
+        .select('*')
+        .eq('id', targetOfferId)
+        .eq('demand_id', demandId),
+    ).single();
 
     if (offerError || !offer) {
       throw new NotFoundException(
@@ -840,12 +918,13 @@ export class DemandsService {
       const now = new Date().toISOString();
       const client = this.supabaseService.getAdminClient();
 
-      const { data, error } = await client
-        .from('demand_posts')
-        .update({ status: 'expired' })
-        .eq('status', 'active')
-        .lt('expiry_time', now)
-        .select('id');
+      const { data, error } = await excludeSoftDeleted(
+        client
+          .from('demand_posts')
+          .update({ status: 'expired' })
+          .eq('status', 'active')
+          .lt('expiry_time', now),
+      ).select('id');
 
       if (error) {
         this.logger.error('Failed to auto-expire demands', error);

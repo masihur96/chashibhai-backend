@@ -20,6 +20,11 @@ import {
   QueryGroupDto,
   QueryMessageDto,
 } from './dto';
+import {
+  buildSoftDeletePayload,
+  excludeSoftDeleted,
+  filterActiveRows,
+} from '../../common/soft-delete/soft-delete.helper';
 
 export interface FormattedBuyingGroup {
   id: string;
@@ -127,14 +132,16 @@ export class GroupsService {
           }
         : undefined,
       membersCount: Array.isArray(members)
-        ? members.length
+        ? filterActiveRows(members).length
         : Array.isArray(raw.group_members)
-          ? raw.group_members.length
+          ? filterActiveRows(raw.group_members).length
           : undefined,
       members: Array.isArray(members)
-        ? members.map((m) => this.formatMember(m))
+        ? filterActiveRows(members).map((m) => this.formatMember(m))
         : Array.isArray(raw.group_members)
-          ? raw.group_members.map((m: any) => this.formatMember(m))
+          ? filterActiveRows(raw.group_members).map((m: any) =>
+              this.formatMember(m),
+            )
           : undefined,
     };
   }
@@ -322,12 +329,14 @@ export class GroupsService {
   async findAll(query?: QueryGroupDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let dbQuery = client
-      .from('buying_groups')
-      .select(
-        '*, profiles:created_by(id, name, avatar_url, rating), group_members(id)',
-        { count: 'exact' },
-      );
+    let dbQuery = excludeSoftDeleted(
+      client
+        .from('buying_groups')
+        .select(
+          '*, profiles:created_by(id, name, avatar_url, rating), group_members(id, deleted_at)',
+          { count: 'exact' },
+        ),
+    );
 
     // Default to 'open' if no status specified
     if (query?.status && query.status !== 'all') {
@@ -381,11 +390,10 @@ export class GroupsService {
   async findMyGroups(userId: string) {
     const client = this.supabaseService.getAdminClient();
 
-    // 1. Fetch group IDs where user is a member
-    const { data: memberships, error: memErr } = await client
-      .from('group_members')
-      .select('group_id')
-      .eq('user_id', userId);
+    // 1. Fetch group IDs where user is an active member
+    const { data: memberships, error: memErr } = await excludeSoftDeleted(
+      client.from('group_members').select('group_id').eq('user_id', userId),
+    );
 
     if (memErr) {
       this.logger.error('Failed to fetch user group memberships', memErr);
@@ -396,12 +404,13 @@ export class GroupsService {
       new Set((memberships || []).map((m) => m.group_id)),
     );
 
-    let dbQuery = client
-      .from('buying_groups')
-      .select(
-        '*, profiles:created_by(id, name, avatar_url, rating), group_members(id)',
-      )
-      .order('created_at', { ascending: false });
+    let dbQuery = excludeSoftDeleted(
+      client
+        .from('buying_groups')
+        .select(
+          '*, profiles:created_by(id, name, avatar_url, rating), group_members(id, deleted_at)',
+        ),
+    ).order('created_at', { ascending: false });
 
     if (groupIds.length > 0) {
       dbQuery = dbQuery.or(
@@ -429,11 +438,12 @@ export class GroupsService {
   ): Promise<FormattedBuyingGroup> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: group, error: groupErr } = await client
-      .from('buying_groups')
-      .select('*, profiles:created_by(id, name, phone, avatar_url, rating)')
-      .eq('id', groupId)
-      .single();
+    const { data: group, error: groupErr } = await excludeSoftDeleted(
+      client
+        .from('buying_groups')
+        .select('*, profiles:created_by(id, name, phone, avatar_url, rating)')
+        .eq('id', groupId),
+    ).single();
 
     if (groupErr || !group) {
       throw new NotFoundException(
@@ -441,11 +451,12 @@ export class GroupsService {
       );
     }
 
-    const { data: members, error: memErr } = await client
-      .from('group_members')
-      .select('*, profiles:user_id(id, name, phone, avatar_url, rating)')
-      .eq('group_id', groupId)
-      .order('joined_at', { ascending: true });
+    const { data: members, error: memErr } = await excludeSoftDeleted(
+      client
+        .from('group_members')
+        .select('*, profiles:user_id(id, name, phone, avatar_url, rating)')
+        .eq('group_id', groupId),
+    ).order('joined_at', { ascending: true });
 
     if (memErr) {
       this.logger.error('Failed to fetch group members', memErr);
@@ -478,12 +489,10 @@ export class GroupsService {
       );
     }
 
-    // 1. Fetch group
-    const { data: group, error: groupErr } = await client
-      .from('buying_groups')
-      .select('*')
-      .eq('id', groupId)
-      .single();
+    // 1. Fetch group (active only)
+    const { data: group, error: groupErr } = await excludeSoftDeleted(
+      client.from('buying_groups').select('*').eq('id', groupId),
+    ).single();
 
     if (groupErr || !group) {
       throw new NotFoundException(
@@ -506,7 +515,7 @@ export class GroupsService {
     const newFilledQuantity = currentFilled + quantity;
     const isFulfilled = newFilledQuantity >= targetQuantity;
 
-    // 2. Insert or update member record
+    // 2. Insert, update, or revive soft-deleted member record
     const { data: existingMember } = await client
       .from('group_members')
       .select('*')
@@ -516,11 +525,23 @@ export class GroupsService {
 
     let memberRow: any;
     if (existingMember) {
-      const updatedContribution =
-        Number(existingMember.contribution_quantity) + quantity;
+      const isReviving = Boolean(existingMember.deleted_at);
+      const updatedContribution = isReviving
+        ? quantity
+        : Number(existingMember.contribution_quantity) + quantity;
+      const updatePayload: Record<string, any> = isReviving
+        ? {
+            contribution_quantity: updatedContribution,
+            is_paid: false,
+            joined_at: new Date().toISOString(),
+            deleted_at: null,
+            deleted_by: null,
+          }
+        : { contribution_quantity: updatedContribution };
+
       const { data: updatedMember, error: updateErr } = await client
         .from('group_members')
-        .update({ contribution_quantity: updatedContribution })
+        .update(updatePayload)
         .eq('id', existingMember.id)
         .select('*, profiles:user_id(id, name, phone, avatar_url, rating)')
         .single();
@@ -568,11 +589,13 @@ export class GroupsService {
           filledQuantity: newFilledQuantity,
         });
 
-        // Notify group members
-        const { data: allMembers } = await client
-          .from('group_members')
-          .select('user_id')
-          .eq('group_id', groupId);
+        // Notify active group members
+        const { data: allMembers } = await excludeSoftDeleted(
+          client
+            .from('group_members')
+            .select('user_id')
+            .eq('group_id', groupId),
+        );
 
         if (allMembers) {
           for (const m of allMembers) {
@@ -638,11 +661,9 @@ export class GroupsService {
     const client = this.supabaseService.getAdminClient();
 
     // 1. Fetch group
-    const { data: group, error: groupErr } = await client
-      .from('buying_groups')
-      .select('*')
-      .eq('id', groupId)
-      .single();
+    const { data: group, error: groupErr } = await excludeSoftDeleted(
+      client.from('buying_groups').select('*').eq('id', groupId),
+    ).single();
 
     if (groupErr || !group) {
       throw new NotFoundException(
@@ -656,13 +677,14 @@ export class GroupsService {
       );
     }
 
-    // 2. Fetch member
-    const { data: member, error: memErr } = await client
-      .from('group_members')
-      .select('*')
-      .eq('group_id', groupId)
-      .eq('user_id', userId)
-      .single();
+    // 2. Fetch active member
+    const { data: member, error: memErr } = await excludeSoftDeleted(
+      client
+        .from('group_members')
+        .select('*')
+        .eq('group_id', groupId)
+        .eq('user_id', userId),
+    ).single();
 
     if (memErr || !member) {
       throw new NotFoundException(
@@ -674,11 +696,13 @@ export class GroupsService {
     const currentFilled = Number(group.filled_quantity ?? 0);
     const newFilledQuantity = Math.max(0, currentFilled - freedQuantity);
 
-    // 3. Soft-delete from group_members
-    await client
-      .from('group_members')
-      .update({ deleted_at: new Date().toISOString() })
-      .eq('id', member.id);
+    // 3. Soft-delete member record from group_members
+    await excludeSoftDeleted(
+      client
+        .from('group_members')
+        .update(buildSoftDeletePayload(userId, { table: 'group_members' }))
+        .eq('id', member.id),
+    );
 
     // 4. Update buying_groups filled_quantity
     const newStatus =
@@ -719,10 +743,14 @@ export class GroupsService {
     const from = (page - 1) * limit;
     const to = from + limit - 1;
 
-    const { data, count, error } = await client
-      .from('group_messages')
-      .select('*, profiles:sender_id(id, name, avatar_url)', { count: 'exact' })
-      .eq('group_id', groupId)
+    const { data, count, error } = await excludeSoftDeleted(
+      client
+        .from('group_messages')
+        .select('*, profiles:sender_id(id, name, avatar_url)', {
+          count: 'exact',
+        })
+        .eq('group_id', groupId),
+    )
       .order('created_at', { ascending: true })
       .range(from, to);
 
@@ -807,6 +835,65 @@ export class GroupsService {
     return formatted;
   }
 
+  // ─── 8b. Soft-Delete Group Message (Sender, Creator, or Admin) ──────────────
+
+  async removeMessage(
+    groupId: string,
+    messageId: string,
+    userId: string,
+    userRole?: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: existingMessage, error: findErr } = await excludeSoftDeleted(
+      client
+        .from('group_messages')
+        .select('*')
+        .eq('id', messageId)
+        .eq('group_id', groupId),
+    ).single();
+
+    if (findErr || !existingMessage) {
+      throw new NotFoundException(
+        `Message with ID "${messageId}" not found in group "${groupId}"`,
+      );
+    }
+
+    const { data: group } = await excludeSoftDeleted(
+      client.from('buying_groups').select('id, created_by').eq('id', groupId),
+    ).maybeSingle();
+
+    const isSender = existingMessage.sender_id === userId;
+    const isCreator = group?.created_by === userId;
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+
+    if (!isSender && !isCreator && !isAdmin) {
+      throw new ForbiddenException(
+        'Only the message sender, group creator, or an admin can delete this message',
+      );
+    }
+
+    const { error: deleteErr } = await excludeSoftDeleted(
+      client
+        .from('group_messages')
+        .update(buildSoftDeletePayload(userId, { table: 'group_messages' }))
+        .eq('id', messageId),
+    );
+
+    if (deleteErr) {
+      this.logger.error(
+        `Failed to soft-delete group message ${messageId}`,
+        deleteErr,
+      );
+      throw new InternalServerErrorException('Failed to delete group message');
+    }
+
+    return {
+      success: true,
+      message: 'Group message deleted successfully',
+    };
+  }
+
   // ─── 9. Convert Group to Demand Post (Creator Only) ──────────────────────────
 
   async postDemand(
@@ -821,11 +908,9 @@ export class GroupsService {
     const client = this.supabaseService.getAdminClient();
 
     // 1. Fetch group
-    const { data: group, error: groupErr } = await client
-      .from('buying_groups')
-      .select('*')
-      .eq('id', groupId)
-      .single();
+    const { data: group, error: groupErr } = await excludeSoftDeleted(
+      client.from('buying_groups').select('*').eq('id', groupId),
+    ).single();
 
     if (groupErr || !group) {
       throw new NotFoundException(
@@ -898,11 +983,12 @@ export class GroupsService {
   ): Promise<FormattedBuyingGroup> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: existing, error: findErr } = await client
-      .from('buying_groups')
-      .select('*, profiles:created_by(id, name, phone, avatar_url, rating)')
-      .eq('id', groupId)
-      .single();
+    const { data: existing, error: findErr } = await excludeSoftDeleted(
+      client
+        .from('buying_groups')
+        .select('*, profiles:created_by(id, name, phone, avatar_url, rating)')
+        .eq('id', groupId),
+    ).single();
 
     if (findErr || !existing) {
       throw new NotFoundException(
@@ -1001,10 +1087,9 @@ export class GroupsService {
       return this.formatGroup(existing);
     }
 
-    const { data: updated, error: updateErr } = await client
-      .from('buying_groups')
-      .update(updatePayload)
-      .eq('id', groupId)
+    const { data: updated, error: updateErr } = await excludeSoftDeleted(
+      client.from('buying_groups').update(updatePayload).eq('id', groupId),
+    )
       .select('*, profiles:created_by(id, name, phone, avatar_url, rating)')
       .single();
 
@@ -1016,7 +1101,7 @@ export class GroupsService {
     return this.formatGroup(updated);
   }
 
-  // ─── 11. Delete Buying Group (Creator or Admin Only) ─────────────────────────
+  // ─── 11. Soft-Delete Buying Group (Creator or Admin Only) ────────────────────
 
   async remove(
     groupId: string,
@@ -1025,11 +1110,9 @@ export class GroupsService {
   ): Promise<{ success: boolean; message: string }> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: existing, error: findErr } = await client
-      .from('buying_groups')
-      .select('*')
-      .eq('id', groupId)
-      .single();
+    const { data: existing, error: findErr } = await excludeSoftDeleted(
+      client.from('buying_groups').select('*').eq('id', groupId),
+    ).single();
 
     if (findErr || !existing) {
       throw new NotFoundException(
@@ -1046,21 +1129,43 @@ export class GroupsService {
       );
     }
 
-    // Soft-delete related messages, members, and the buying group together
-    const now = new Date().toISOString();
-    await client
-      .from('group_messages')
-      .update({ deleted_at: now })
-      .eq('group_id', groupId);
-    await client
-      .from('group_members')
-      .update({ deleted_at: now })
-      .eq('group_id', groupId);
+    const deletedAt = new Date().toISOString();
 
-    const { error: deleteErr } = await client
-      .from('buying_groups')
-      .update({ deleted_at: now })
-      .eq('id', groupId);
+    // Cascade soft-delete related messages and members before soft-deleting the group
+    await excludeSoftDeleted(
+      client
+        .from('group_messages')
+        .update(
+          buildSoftDeletePayload(userId, {
+            table: 'group_messages',
+            now: deletedAt,
+          }),
+        )
+        .eq('group_id', groupId),
+    );
+    await excludeSoftDeleted(
+      client
+        .from('group_members')
+        .update(
+          buildSoftDeletePayload(userId, {
+            table: 'group_members',
+            now: deletedAt,
+          }),
+        )
+        .eq('group_id', groupId),
+    );
+
+    const { error: deleteErr } = await excludeSoftDeleted(
+      client
+        .from('buying_groups')
+        .update(
+          buildSoftDeletePayload(userId, {
+            table: 'buying_groups',
+            now: deletedAt,
+          }),
+        )
+        .eq('id', groupId),
+    );
 
     if (deleteErr) {
       this.logger.error(`Failed to delete buying group ${groupId}`, deleteErr);

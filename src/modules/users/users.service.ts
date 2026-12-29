@@ -10,6 +10,10 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { QueryUserDto } from './dto/query-user.dto';
 import { Status } from '@prisma/client';
+import {
+  buildSoftDeletePayload,
+  excludeSoftDeleted,
+} from '../../common/soft-delete/soft-delete.helper';
 
 export interface UserProfileResponse {
   id: string;
@@ -75,11 +79,9 @@ export class UsersService {
   async getProfile(userId: string): Promise<UserProfileResponse> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: profile, error } = await client
-      .from('profiles')
-      .select('*')
-      .eq('id', userId)
-      .single();
+    const { data: profile, error } = await excludeSoftDeleted(
+      client.from('profiles').select('*').eq('id', userId),
+    ).single();
 
     if (error || !profile) {
       this.logger.warn(
@@ -91,7 +93,7 @@ export class UsersService {
         where: { id: userId },
       });
 
-      if (!prismaUser) {
+      if (!prismaUser || prismaUser.deleted_at) {
         throw new NotFoundException('User profile not found');
       }
 
@@ -119,11 +121,12 @@ export class UsersService {
   async getPublicProfile(id: string): Promise<PublicProfileResponse> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: profile, error } = await client
-      .from('profiles')
-      .select('id, name, role, rating, rating_count, avatar_url')
-      .eq('id', id)
-      .single();
+    const { data: profile, error } = await excludeSoftDeleted(
+      client
+        .from('profiles')
+        .select('id, name, role, rating, rating_count, avatar_url')
+        .eq('id', id),
+    ).single();
 
     if (error || !profile) {
       // Fallback check in prisma user table
@@ -131,7 +134,7 @@ export class UsersService {
         where: { id },
       });
 
-      if (!prismaUser) {
+      if (!prismaUser || prismaUser.deleted_at) {
         throw new NotFoundException('User profile not found');
       }
 
@@ -187,10 +190,9 @@ export class UsersService {
       updatePayload.district = dto.district;
     }
 
-    const { data: updatedProfile, error } = await client
-      .from('profiles')
-      .update(updatePayload)
-      .eq('id', userId)
+    const { data: updatedProfile, error } = await excludeSoftDeleted(
+      client.from('profiles').update(updatePayload).eq('id', userId),
+    )
       .select()
       .single();
 
@@ -230,10 +232,9 @@ export class UsersService {
   async listUsersByRole(role: 'farmer' | 'buyer', query: QueryUserDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let dbQuery = client
-      .from('profiles')
-      .select('*', { count: 'exact' })
-      .ilike('role', role);
+    let dbQuery = excludeSoftDeleted(
+      client.from('profiles').select('*', { count: 'exact' }).ilike('role', role),
+    );
 
     // Filter by district
     if (query.district?.trim()) {
@@ -319,13 +320,23 @@ export class UsersService {
   /**
    * Soft-delete a profile from Supabase profiles table
    */
-  async deleteProfile(id: string) {
+  async deleteProfile(id: string, deletedBy?: string) {
     const client = this.supabaseService.getAdminClient();
-    const now = new Date().toISOString();
-    const { error } = await client
-      .from('profiles')
-      .update({ deleted_at: now, updated_at: now })
-      .eq('id', id);
+
+    const { data: existing, error: findErr } = await excludeSoftDeleted(
+      client.from('profiles').select('id').eq('id', id),
+    ).single();
+
+    if (findErr || !existing) {
+      throw new NotFoundException(`User profile with ID "${id}" not found`);
+    }
+
+    const { error } = await excludeSoftDeleted(
+      client
+        .from('profiles')
+        .update(buildSoftDeletePayload(deletedBy ?? id, { table: 'profiles' }))
+        .eq('id', id),
+    );
 
     if (error) {
       this.logger.error(`Failed to delete profile ${id}`, error);
@@ -347,29 +358,33 @@ export class UsersService {
 
   async findByPhone(phone: string) {
     const client = this.supabaseService.getAdminClient();
-    const { data } = await client
-      .from('profiles')
-      .select('*')
-      .eq('phone', phone)
-      .single();
+    const { data } = await excludeSoftDeleted(
+      client.from('profiles').select('*').eq('phone', phone),
+    ).single();
     if (data) return this.formatProfile(data);
 
-    return this.prisma.user.findUnique({ where: { phone } });
+    const prismaUser = await this.prisma.user.findUnique({ where: { phone } });
+    return prismaUser && !prismaUser.deleted_at ? prismaUser : null;
   }
 
   async findByEmail(email: string) {
-    return this.prisma.user.findUnique({ where: { email } });
+    const prismaUser = await this.prisma.user.findUnique({ where: { email } });
+    return prismaUser && !prismaUser.deleted_at ? prismaUser : null;
   }
 
   async update(id: string, data: any) {
     return this.updateProfile(id, data);
   }
 
-  async delete(id: string) {
-    await this.deleteProfile(id);
-    return this.prisma.user
-      .update({ where: { id }, data: { deleted_at: new Date() } })
+  async delete(id: string, deletedBy?: string) {
+    await this.deleteProfile(id, deletedBy);
+    await this.prisma.user
+      .updateMany({
+        where: { id, deleted_at: null },
+        data: { deleted_at: new Date(), deleted_by: deletedBy ?? id },
+      })
       .catch(() => null);
+    return { success: true, message: 'User account deleted successfully' };
   }
 
   async submitVerification(userId: string, nidUrl: string) {

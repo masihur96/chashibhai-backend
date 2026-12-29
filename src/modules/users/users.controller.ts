@@ -311,6 +311,36 @@ export class UsersController {
     return { success: true, message: 'Avatar deleted successfully' };
   }
 
+  // ─── Soft-Delete Account Endpoints ────────────────────────────────────────
+
+  @Delete('me')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Soft-delete own user account' })
+  @ApiResponse({
+    status: 200,
+    description: 'User account soft-deleted successfully.',
+  })
+  async deleteMe(@CurrentUser() user: any) {
+    const userId = this.extractUserId(user);
+    return this.usersService.delete(userId, userId);
+  }
+
+  @Delete(':id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'Admin Only: Soft-delete a user account by ID' })
+  @ApiParam({ name: 'id', description: 'User UUID' })
+  @ApiResponse({
+    status: 200,
+    description: 'User account soft-deleted successfully.',
+  })
+  async deleteUser(@Param('id') id: string, @CurrentUser() user: any) {
+    const adminId = this.extractUserId(user);
+    return this.usersService.delete(id, adminId);
+  }
+
   // ─── Verification submission & Admin approval ─────────────────────────────
 
   @Post('verify/submit')

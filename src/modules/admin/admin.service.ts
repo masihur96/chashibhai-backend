@@ -29,14 +29,15 @@ import {
 } from './dto';
 import { generateCsv, CsvColumn } from './utils/csv.util';
 import {
+  SOFT_DELETE_CASCADE_CHILDREN,
   SOFT_DELETE_TABLES,
-  TABLES_WITH_UPDATED_AT,
-  isSoftDeleteTable,
   SoftDeleteTable,
-} from '../../common/soft-delete/soft-delete.constants';
-
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  buildRestorePayload,
+  buildSoftDeletePayload,
+  excludeSoftDeleted,
+  isSoftDeleteTable,
+  onlySoftDeleted,
+} from '../../common/soft-delete/soft-delete.helper';
 
 @Injectable()
 export class AdminService {
@@ -67,37 +68,53 @@ export class AdminService {
         activeEscrowRes,
       ] = await Promise.all([
         // 1. Total users
-        client.from('profiles').select('*', { count: 'exact', head: true }),
+        excludeSoftDeleted(
+          client.from('profiles').select('*', { count: 'exact', head: true }),
+        ),
         // 2. Total farmers
-        client
-          .from('profiles')
-          .select('*', { count: 'exact', head: true })
-          .eq('role', 'farmer'),
+        excludeSoftDeleted(
+          client
+            .from('profiles')
+            .select('*', { count: 'exact', head: true })
+            .eq('role', 'farmer'),
+        ),
         // 3. Total buyers
-        client
-          .from('profiles')
-          .select('*', { count: 'exact', head: true })
-          .eq('role', 'buyer'),
+        excludeSoftDeleted(
+          client
+            .from('profiles')
+            .select('*', { count: 'exact', head: true })
+            .eq('role', 'buyer'),
+        ),
         // 4. Active products
-        client
-          .from('products')
-          .select('*', { count: 'exact', head: true })
-          .eq('status', 'active'),
+        excludeSoftDeleted(
+          client
+            .from('products')
+            .select('*', { count: 'exact', head: true })
+            .eq('status', 'active'),
+        ),
         // 5. Active orders (pending or dispatched)
-        client
-          .from('orders')
-          .select('*', { count: 'exact', head: true })
-          .in('status', ['pending', 'dispatched']),
+        excludeSoftDeleted(
+          client
+            .from('orders')
+            .select('*', { count: 'exact', head: true })
+            .in('status', ['pending', 'dispatched']),
+        ),
         // 6. Total revenue (sum of release transactions)
-        client.from('transactions').select('amount').eq('type', 'release'),
+        excludeSoftDeleted(
+          client.from('transactions').select('amount').eq('type', 'release'),
+        ),
         // 7. Pending KYC (nid_verified = false and nid_number IS NOT NULL)
-        client
-          .from('profiles')
-          .select('*', { count: 'exact', head: true })
-          .eq('nid_verified', false)
-          .not('nid_number', 'is', null),
+        excludeSoftDeleted(
+          client
+            .from('profiles')
+            .select('*', { count: 'exact', head: true })
+            .eq('nid_verified', false)
+            .not('nid_number', 'is', null),
+        ),
         // 8. Active escrow locks amount (status = locked)
-        client.from('escrow_locks').select('amount').eq('status', 'locked'),
+        excludeSoftDeleted(
+          client.from('escrow_locks').select('amount').eq('status', 'locked'),
+        ),
       ]);
 
       const totalRevenue = (totalRevenueRes.data || []).reduce(
@@ -133,7 +150,9 @@ export class AdminService {
   async getUsers(filter?: UserFilterDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let query = client.from('profiles').select('*', { count: 'exact' });
+    let query = excludeSoftDeleted(
+      client.from('profiles').select('*', { count: 'exact' }),
+    );
 
     if (filter?.role && filter.role !== 'all') {
       query = query.eq('role', filter.role.toLowerCase());
@@ -208,11 +227,9 @@ export class AdminService {
     const isVerified = dto?.isVerified ?? true;
 
     // Check user exists
-    const { data: profile, error: profErr } = await client
-      .from('profiles')
-      .select('id, name')
-      .eq('id', userId)
-      .single();
+    const { data: profile, error: profErr } = await excludeSoftDeleted(
+      client.from('profiles').select('id, name').eq('id', userId),
+    ).single();
 
     if (profErr || !profile) {
       throw new NotFoundException(`User with ID "${userId}" not found`);
@@ -274,11 +291,9 @@ export class AdminService {
     const isBanned = dto?.isBanned ?? true;
 
     // Check user exists
-    const { data: profile, error: profErr } = await client
-      .from('profiles')
-      .select('id, name')
-      .eq('id', userId)
-      .single();
+    const { data: profile, error: profErr } = await excludeSoftDeleted(
+      client.from('profiles').select('id, name').eq('id', userId),
+    ).single();
 
     if (profErr || !profile) {
       throw new NotFoundException(`User with ID "${userId}" not found`);
@@ -341,11 +356,13 @@ export class AdminService {
   async getProducts(filter?: AdminProductFilterDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let query = client
-      .from('products')
-      .select('*, profiles:farmer_id(id, name, phone, district)', {
-        count: 'exact',
-      });
+    let query = excludeSoftDeleted(
+      client
+        .from('products')
+        .select('*, profiles:farmer_id(id, name, phone, district)', {
+          count: 'exact',
+        }),
+    );
 
     if (filter?.status && filter.status !== 'all') {
       query = query.eq('status', filter.status.toLowerCase());
@@ -414,10 +431,9 @@ export class AdminService {
   async updateProductStatus(productId: string, dto: UpdateProductStatusDto) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: updated, error } = await client
-      .from('products')
-      .update({ status: dto.status })
-      .eq('id', productId)
+    const { data: updated, error } = await excludeSoftDeleted(
+      client.from('products').update({ status: dto.status }).eq('id', productId),
+    )
       .select('*, profiles:farmer_id(id, name)')
       .single();
 
@@ -466,12 +482,14 @@ export class AdminService {
   async getOrders(filter?: AdminOrderFilterDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let query = client
-      .from('orders')
-      .select(
-        '*, buyer:buyer_id(id, name, phone), farmer:farmer_id(id, name, phone)',
-        { count: 'exact' },
-      );
+    let query = excludeSoftDeleted(
+      client
+        .from('orders')
+        .select(
+          '*, buyer:buyer_id(id, name, phone), farmer:farmer_id(id, name, phone)',
+          { count: 'exact' },
+        ),
+    );
 
     if (filter?.status && filter.status !== 'all') {
       query = query.eq('status', filter.status.toLowerCase());
@@ -533,11 +551,9 @@ export class AdminService {
   async updateOrderStatus(orderId: string, dto: UpdateOrderStatusDto) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: order, error: orderErr } = await client
-      .from('orders')
-      .select('*')
-      .eq('id', orderId)
-      .single();
+    const { data: order, error: orderErr } = await excludeSoftDeleted(
+      client.from('orders').select('*').eq('id', orderId),
+    ).single();
 
     if (orderErr || !order) {
       throw new NotFoundException(`Order with ID "${orderId}" not found`);
@@ -619,13 +635,14 @@ export class AdminService {
   async getActiveEscrowLocks() {
     const client = this.supabaseService.getAdminClient();
 
-    const { data, error } = await client
-      .from('escrow_locks')
-      .select(
-        '*, buyer:buyer_id(id, name, phone), orders:order_id(id, final_price, quantity, status, farmer_id)',
-      )
-      .eq('status', 'locked')
-      .order('created_at', { ascending: false });
+    const { data, error } = await excludeSoftDeleted(
+      client
+        .from('escrow_locks')
+        .select(
+          '*, buyer:buyer_id(id, name, phone), orders:order_id(id, final_price, quantity, status, farmer_id)',
+        )
+        .eq('status', 'locked'),
+    ).order('created_at', { ascending: false });
 
     if (error) {
       this.logger.error('Failed to list escrow locks', error);
@@ -681,10 +698,12 @@ export class AdminService {
   async getRevenueAnalytics(query?: AnalyticsQueryDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let dbQuery = client
-      .from('transactions')
-      .select('amount, created_at')
-      .eq('type', 'release');
+    let dbQuery = excludeSoftDeleted(
+      client
+        .from('transactions')
+        .select('amount, created_at')
+        .eq('type', 'release'),
+    );
 
     if (query?.from) {
       dbQuery = dbQuery.gte('created_at', query.from);
@@ -740,12 +759,14 @@ export class AdminService {
     const client = this.supabaseService.getAdminClient();
     const limit = query?.limit && query.limit > 0 ? query.limit : 10;
 
-    const { data: deliveredOrders, error } = await client
-      .from('orders')
-      .select(
-        'farmer_id, final_price, quantity, farmer:farmer_id(id, name, phone, district, rating)',
-      )
-      .eq('status', 'delivered');
+    const { data: deliveredOrders, error } = await excludeSoftDeleted(
+      client
+        .from('orders')
+        .select(
+          'farmer_id, final_price, quantity, farmer:farmer_id(id, name, phone, district, rating)',
+        )
+        .eq('status', 'delivered'),
+    );
 
     if (error) {
       this.logger.error('Failed to aggregate top farmers', error);
@@ -796,12 +817,14 @@ export class AdminService {
     const client = this.supabaseService.getAdminClient();
     const limit = query?.limit && query.limit > 0 ? query.limit : 10;
 
-    const { data: deliveredOrders, error } = await client
-      .from('orders')
-      .select(
-        'buyer_id, final_price, quantity, buyer:buyer_id(id, name, phone, district)',
-      )
-      .eq('status', 'delivered');
+    const { data: deliveredOrders, error } = await excludeSoftDeleted(
+      client
+        .from('orders')
+        .select(
+          'buyer_id, final_price, quantity, buyer:buyer_id(id, name, phone, district)',
+        )
+        .eq('status', 'delivered'),
+    );
 
     if (error) {
       this.logger.error('Failed to aggregate top buyers', error);
@@ -850,10 +873,9 @@ export class AdminService {
   async getTransactionReportCsv(): Promise<string> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data, error } = await client
-      .from('transactions')
-      .select('*, user:user_id(id, name, phone, role)')
-      .order('created_at', { ascending: false });
+    const { data, error } = await excludeSoftDeleted(
+      client.from('transactions').select('*, user:user_id(id, name, phone, role)'),
+    ).order('created_at', { ascending: false });
 
     if (error) {
       this.logger.error('Failed to generate transaction report', error);
@@ -878,113 +900,96 @@ export class AdminService {
     return generateCsv(data || [], columns);
   }
 
-  // ─── 15. Soft-Delete Management (All Tables) ────────────────────────────────
+  // ─── 15. Soft-Delete Management & Restoration (Admin Only) ──────────────────
 
-  private validateSoftDeleteTable(table: string): SoftDeleteTable {
+  private assertSoftDeleteTable(table: string): SoftDeleteTable {
     const normalized = table?.trim().toLowerCase();
     if (!normalized || !isSoftDeleteTable(normalized)) {
       throw new BadRequestException(
-        `Invalid table "${table}". Allowed tables: ${SOFT_DELETE_TABLES.join(', ')}`,
+        `Unsupported table "${table}". Supported tables: ${SOFT_DELETE_TABLES.join(', ')}`,
       );
     }
     return normalized;
   }
 
-  private validateUuid(id: string, label = 'record id'): void {
-    if (!id || !UUID_REGEX.test(id)) {
-      throw new BadRequestException(`Invalid ${label}: "${id}"`);
-    }
-  }
-
-  private getUnfilteredClient() {
-    if (typeof this.supabaseService.getRawAdminClient === 'function') {
-      return this.supabaseService.getRawAdminClient();
-    }
-    return this.supabaseService.getAdminClient();
-  }
-
-  private async logSoftDeleteAudit(params: {
-    adminId?: string;
-    action: 'SOFT_DELETE' | 'SOFT_DELETE_RESTORE' | 'HARD_DELETE';
-    table: SoftDeleteTable;
-    recordId: string;
-    details?: Record<string, unknown>;
-  }): Promise<void> {
+  private async logSoftDeleteAudit(
+    adminId: string | null | undefined,
+    action: string,
+    entityType: string,
+    entityId: string,
+    details: Record<string, unknown> = {},
+  ): Promise<void> {
     try {
-      const client = this.getUnfilteredClient();
+      const client = this.supabaseService.getAdminClient();
       await client.from('audit_logs').insert({
-        admin_id: params.adminId ?? null,
-        action: params.action,
-        entity_type: params.table,
-        entity_id: params.recordId,
-        details: params.details ?? {},
+        admin_id: adminId ?? null,
+        action,
+        entity_type: entityType,
+        entity_id: entityId,
+        details,
         created_at: new Date().toISOString(),
       });
     } catch (err: any) {
       this.logger.warn(
-        `Audit log write failed for ${params.action} on ${params.table}/${params.recordId}: ${err?.message ?? err}`,
+        `Could not write audit_logs entry for ${action} on ${entityType}/${entityId}: ${err.message}`,
       );
     }
   }
 
   async getSoftDeleteSummary() {
-    const client = this.getUnfilteredClient();
+    const client = this.supabaseService.getAdminClient();
 
-    const results = await Promise.all(
+    const entries = await Promise.all(
       SOFT_DELETE_TABLES.map(async (table) => {
-        const { count, error } = await client
-          .from(table)
-          .select('*', { count: 'exact', head: true })
-          .not('deleted_at', 'is', null);
-
-        if (error) {
-          this.logger.warn(
-            `Failed to count soft-deleted rows for table "${table}": ${error.message}`,
-          );
-          return { table, deletedCount: 0, error: error.message };
-        }
-
-        return { table, deletedCount: count ?? 0 };
+        const { count, error } = await onlySoftDeleted(
+          client.from(table).select('*', { count: 'exact', head: true }),
+        );
+        return {
+          table,
+          deletedCount: error ? 0 : (count ?? 0),
+        };
       }),
     );
 
-    const totalDeleted = results.reduce((sum, r) => sum + r.deletedCount, 0);
+    const totalDeleted = entries.reduce((sum, e) => sum + e.deletedCount, 0);
 
     return {
-      totalTables: SOFT_DELETE_TABLES.length,
       totalDeleted,
-      tables: results,
+      tables: entries,
     };
   }
 
-  async listSoftDeletedRecords(table: string, query: SoftDeletedListQueryDto) {
-    const validTable = this.validateSoftDeleteTable(table);
-    const client = this.getUnfilteredClient();
+  async listSoftDeletedRecords(
+    table: string,
+    query?: SoftDeletedListQueryDto,
+  ) {
+    const validTable = this.assertSoftDeleteTable(table);
+    const client = this.supabaseService.getAdminClient();
 
     const page = query?.page && query.page > 0 ? query.page : 1;
     const limit = query?.limit && query.limit > 0 ? query.limit : 20;
     const from = (page - 1) * limit;
     const to = from + limit - 1;
-    const ascending = query?.sortOrder === 'asc';
 
-    const { data, count, error } = await client
-      .from(validTable)
-      .select('*', { count: 'exact' })
-      .not('deleted_at', 'is', null)
-      .order('deleted_at', { ascending })
+    const { data, count, error } = await onlySoftDeleted(
+      client.from(validTable).select('*', { count: 'exact' }),
+    )
+      .order('deleted_at', { ascending: false })
       .range(from, to);
 
     if (error) {
       this.logger.error(
-        `Failed to list soft-deleted records for "${validTable}"`,
+        `Failed to list soft-deleted records for table "${validTable}"`,
         error,
       );
       throw new InternalServerErrorException(
-        `Failed to list soft-deleted records for "${validTable}"`,
+        `Failed to retrieve soft-deleted records for "${validTable}"`,
       );
     }
 
     const total = count ?? (data?.length || 0);
+    const totalPages = Math.ceil(total / limit);
+
     return {
       table: validTable,
       data: data || [],
@@ -992,22 +997,22 @@ export class AdminService {
         page,
         limit,
         total,
-        totalPages: Math.ceil(total / limit),
+        totalPages,
       },
     };
   }
 
-  async softDeleteRecord(table: string, id: string, adminId?: string) {
-    const validTable = this.validateSoftDeleteTable(table);
-    this.validateUuid(id);
-    const client = this.getUnfilteredClient();
+  async softDeleteRecord(
+    table: string,
+    id: string,
+    adminId?: string | null,
+  ) {
+    const validTable = this.assertSoftDeleteTable(table);
+    const client = this.supabaseService.getAdminClient();
 
-    const { data: existing, error: findErr } = await client
-      .from(validTable)
-      .select('id, deleted_at')
-      .eq('id', id)
-      .is('deleted_at', null)
-      .single();
+    const { data: existing, error: findErr } = await excludeSoftDeleted(
+      client.from(validTable).select('id').eq('id', id),
+    ).maybeSingle();
 
     if (findErr || !existing) {
       throw new NotFoundException(
@@ -1016,22 +1021,23 @@ export class AdminService {
     }
 
     const now = new Date().toISOString();
-    const updatePayload: Record<string, unknown> = { deleted_at: now };
-    if (TABLES_WITH_UPDATED_AT.has(validTable)) {
-      updatePayload.updated_at = now;
-    }
+    const extra =
+      validTable === 'advertisements' ? { is_active: false } : undefined;
+    const payload = buildSoftDeletePayload(adminId, {
+      table: validTable,
+      extra,
+      now,
+    });
 
-    const { data: updated, error: updateErr } = await client
-      .from(validTable)
-      .update(updatePayload)
-      .eq('id', id)
-      .is('deleted_at', null)
+    const { data: updated, error: updateErr } = await excludeSoftDeleted(
+      client.from(validTable).update(payload).eq('id', id),
+    )
       .select('*')
       .single();
 
     if (updateErr || !updated) {
       this.logger.error(
-        `Failed to soft-delete record ${id} in "${validTable}"`,
+        `Failed to soft-delete record ${validTable}/${id}`,
         updateErr,
       );
       throw new InternalServerErrorException(
@@ -1039,33 +1045,44 @@ export class AdminService {
       );
     }
 
-    // Keep users/profiles in sync when soft-deleting either table
-    if (validTable === 'profiles' || validTable === 'users') {
-      const counterpart = validTable === 'profiles' ? 'users' : 'profiles';
-      try {
-        await client
-          .from(counterpart)
-          .update({ deleted_at: now, updated_at: now })
-          .eq('id', id)
-          .is('deleted_at', null);
-      } catch (syncErr: any) {
-        this.logger.warn(
-          `Counterpart soft-delete sync failed on ${counterpart}/${id}: ${syncErr?.message ?? syncErr}`,
-        );
-      }
+    // Cascade soft-delete to configured child tables
+    const children = SOFT_DELETE_CASCADE_CHILDREN[validTable] ?? [];
+    for (const child of children) {
+      await excludeSoftDeleted(
+        client
+          .from(child.table)
+          .update(
+            buildSoftDeletePayload(adminId, { table: child.table, now }),
+          )
+          .eq(child.foreignKey, id),
+      );
     }
 
-    await this.logSoftDeleteAudit({
-      adminId,
-      action: 'SOFT_DELETE',
-      table: validTable,
-      recordId: id,
-      details: { deletedAt: now },
+    // Keep profiles and users tables synchronized when soft-deleting either
+    if (validTable === 'profiles') {
+      await excludeSoftDeleted(
+        client
+          .from('users')
+          .update(buildSoftDeletePayload(adminId, { table: 'users', now }))
+          .eq('id', id),
+      );
+    } else if (validTable === 'users') {
+      await excludeSoftDeleted(
+        client
+          .from('profiles')
+          .update(buildSoftDeletePayload(adminId, { table: 'profiles', now }))
+          .eq('id', id),
+      );
+    }
+
+    await this.logSoftDeleteAudit(adminId, 'SOFT_DELETE', validTable, id, {
+      deletedAt: now,
     });
 
     return {
       success: true,
-      message: `Record "${id}" soft-deleted from "${validTable}"`,
+      message: `Record "${id}" in "${validTable}" soft-deleted successfully`,
+      table: validTable,
       data: updated,
     };
   }
@@ -1073,19 +1090,15 @@ export class AdminService {
   async restoreSoftDeletedRecord(
     table: string,
     id: string,
-    adminId?: string,
+    adminId?: string | null,
     cascade = false,
   ) {
-    const validTable = this.validateSoftDeleteTable(table);
-    this.validateUuid(id);
-    const client = this.getUnfilteredClient();
+    const validTable = this.assertSoftDeleteTable(table);
+    const client = this.supabaseService.getAdminClient();
 
-    const { data: existing, error: findErr } = await client
-      .from(validTable)
-      .select('id, deleted_at')
-      .eq('id', id)
-      .not('deleted_at', 'is', null)
-      .single();
+    const { data: existing, error: findErr } = await onlySoftDeleted(
+      client.from(validTable).select('*').eq('id', id),
+    ).maybeSingle();
 
     if (findErr || !existing) {
       throw new NotFoundException(
@@ -1094,22 +1107,17 @@ export class AdminService {
     }
 
     const now = new Date().toISOString();
-    const updatePayload: Record<string, unknown> = { deleted_at: null };
-    if (TABLES_WITH_UPDATED_AT.has(validTable)) {
-      updatePayload.updated_at = now;
-    }
+    const restorePayload = buildRestorePayload({ table: validTable, now });
 
-    const { data: restored, error: restoreErr } = await client
-      .from(validTable)
-      .update(updatePayload)
-      .eq('id', id)
-      .not('deleted_at', 'is', null)
+    const { data: restored, error: restoreErr } = await onlySoftDeleted(
+      client.from(validTable).update(restorePayload).eq('id', id),
+    )
       .select('*')
       .single();
 
     if (restoreErr || !restored) {
       this.logger.error(
-        `Failed to restore record ${id} in "${validTable}"`,
+        `Failed to restore record ${validTable}/${id}`,
         restoreErr,
       );
       throw new InternalServerErrorException(
@@ -1117,123 +1125,114 @@ export class AdminService {
       );
     }
 
-    // Sync counterpart when restoring profiles/users
-    if (validTable === 'profiles' || validTable === 'users') {
-      const counterpart = validTable === 'profiles' ? 'users' : 'profiles';
-      try {
-        await client
-          .from(counterpart)
-          .update({ deleted_at: null, updated_at: now })
-          .eq('id', id)
-          .not('deleted_at', 'is', null);
-      } catch (syncErr: any) {
-        this.logger.warn(
-          `Counterpart restore sync failed on ${counterpart}/${id}: ${syncErr?.message ?? syncErr}`,
+    const restoredChildren: string[] = [];
+    if (cascade) {
+      const children = SOFT_DELETE_CASCADE_CHILDREN[validTable] ?? [];
+      for (const child of children) {
+        const { error: childErr } = await onlySoftDeleted(
+          client
+            .from(child.table)
+            .update(buildRestorePayload({ table: child.table, now }))
+            .eq(child.foreignKey, id),
         );
+        if (!childErr) {
+          restoredChildren.push(child.table);
+        }
       }
     }
 
-    // Optional cascade restore for buying_groups (restores members/messages deleted at the same timestamp)
-    if (cascade && validTable === 'buying_groups' && existing.deleted_at) {
-      try {
-        await client
-          .from('group_members')
-          .update({ deleted_at: null })
-          .eq('group_id', id)
-          .eq('deleted_at', existing.deleted_at);
-        await client
-          .from('group_messages')
-          .update({ deleted_at: null })
-          .eq('group_id', id)
-          .eq('deleted_at', existing.deleted_at);
-      } catch (cascadeErr: any) {
-        this.logger.warn(
-          `Cascade restore failed for buying_groups/${id}: ${cascadeErr?.message ?? cascadeErr}`,
-        );
-      }
+    // Keep profiles and users tables synchronized on restore
+    if (validTable === 'profiles') {
+      await onlySoftDeleted(
+        client
+          .from('users')
+          .update(buildRestorePayload({ table: 'users', now }))
+          .eq('id', id),
+      );
+    } else if (validTable === 'users') {
+      await onlySoftDeleted(
+        client
+          .from('profiles')
+          .update(buildRestorePayload({ table: 'profiles', now }))
+          .eq('id', id),
+      );
     }
 
-    await this.logSoftDeleteAudit({
-      adminId,
-      action: 'SOFT_DELETE_RESTORE',
-      table: validTable,
-      recordId: id,
-      details: { previousDeletedAt: existing.deleted_at, cascade },
+    await this.logSoftDeleteAudit(adminId, 'RESTORE', validTable, id, {
+      cascade,
+      restoredChildren,
     });
 
     return {
       success: true,
-      message: `Record "${id}" restored in "${validTable}"`,
+      message: `Record "${id}" in "${validTable}" restored successfully`,
+      table: validTable,
+      cascade,
+      restoredChildren,
       data: restored,
     };
   }
 
-  async hardDeleteRecord(table: string, id: string, adminId?: string) {
-    const validTable = this.validateSoftDeleteTable(table);
-    this.validateUuid(id);
-    const client = this.getUnfilteredClient();
+  async hardDeleteRecord(
+    table: string,
+    id: string,
+    adminId?: string | null,
+  ) {
+    const validTable = this.assertSoftDeleteTable(table);
+    const client = this.supabaseService.getAdminClient();
 
     const { data: existing, error: findErr } = await client
       .from(validTable)
       .select('*')
       .eq('id', id)
-      .not('deleted_at', 'is', null)
-      .single();
+      .maybeSingle();
 
     if (findErr || !existing) {
       throw new NotFoundException(
-        `Soft-deleted record with ID "${id}" not found in "${validTable}". Soft-delete the record before permanently purging it.`,
+        `Record with ID "${id}" not found in "${validTable}"`,
       );
     }
 
-    const { error: deleteErr } = await client
-      .from(validTable)
-      .delete()
-      .eq('id', id)
-      .not('deleted_at', 'is', null);
+    if (!existing.deleted_at) {
+      throw new BadRequestException(
+        `Record "${id}" in "${validTable}" must be soft-deleted before permanent deletion`,
+      );
+    }
+
+    // Clean up associated storage objects upon permanent deletion
+    if (validTable === 'products' && existing.image_url) {
+      await this.supabaseService
+        .deleteProductImage(existing.image_url)
+        .catch(() => undefined);
+    } else if (validTable === 'advertisements' && existing.banner_url) {
+      await this.supabaseService
+        .deleteAdvertisementBanner(existing.banner_url)
+        .catch(() => undefined);
+    }
+
+    const { error: deleteErr } = await onlySoftDeleted(
+      client.from(validTable).delete().eq('id', id),
+    );
 
     if (deleteErr) {
       this.logger.error(
-        `Failed to permanently delete record ${id} from "${validTable}"`,
+        `Failed to permanently delete record ${validTable}/${id}`,
         deleteErr,
       );
       throw new InternalServerErrorException(
-        `Failed to permanently delete record from "${validTable}": ${deleteErr.message}`,
+        `Failed to permanently delete record in "${validTable}"`,
       );
     }
 
-    // Best-effort storage cleanup for records with uploaded media
-    if (
-      validTable === 'products' &&
-      existing.image_url &&
-      typeof this.supabaseService.deleteProductImage === 'function'
-    ) {
-      await this.supabaseService.deleteProductImage(existing.image_url);
-    } else if (
-      validTable === 'advertisements' &&
-      existing.banner_url &&
-      typeof this.supabaseService.deleteAdvertisementBanner === 'function'
-    ) {
-      await this.supabaseService.deleteAdvertisementBanner(existing.banner_url);
-    } else if (
-      validTable === 'profiles' &&
-      existing.avatar_url &&
-      typeof this.supabaseService.deleteAvatar === 'function'
-    ) {
-      await this.supabaseService.deleteAvatar(existing.avatar_url);
-    }
-
-    await this.logSoftDeleteAudit({
-      adminId,
-      action: 'HARD_DELETE',
-      table: validTable,
-      recordId: id,
-      details: { deletedAt: existing.deleted_at },
+    await this.logSoftDeleteAudit(adminId, 'HARD_DELETE', validTable, id, {
+      previousDeletedAt: existing.deleted_at,
     });
 
     return {
       success: true,
-      message: `Record "${id}" permanently deleted from "${validTable}"`,
+      message: `Record "${id}" in "${validTable}" permanently deleted`,
+      table: validTable,
+      id,
     };
   }
 }

@@ -233,6 +233,30 @@ export class GroupsController {
     };
   }
 
+  // ─── 8b. DELETE /:id/messages/:messageId (Soft-delete message) ─────────────
+
+  @Delete(':id/messages/:messageId')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, MemberGuard)
+  @ApiOperation({
+    summary:
+      'Soft-delete a group chat message (Message sender, group creator, or Admin)',
+  })
+  @ApiParam({ name: 'id', description: 'Group UUID' })
+  @ApiParam({ name: 'messageId', description: 'Message UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Group message deleted successfully.',
+  })
+  async removeMessage(
+    @Param('id') id: string,
+    @Param('messageId') messageId: string,
+    @CurrentUser() user: any,
+  ) {
+    const { userId, role } = this.extractUser(user);
+    return this.groupsService.removeMessage(id, messageId, userId, role);
+  }
+
   // ─── 9. POST /:id/post-demand (Convert group to demand post, Role: Creator) ─
 
   @Post(':id/post-demand')

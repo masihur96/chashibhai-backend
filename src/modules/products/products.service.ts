@@ -11,6 +11,10 @@ import { SupabaseService } from '../supabase/supabase.service';
 import { CreateProductDto, TradeType } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { QueryProductDto } from './dto/query-product.dto';
+import {
+  buildSoftDeletePayload,
+  excludeSoftDeleted,
+} from '../../common/soft-delete/soft-delete.helper';
 
 export interface FormattedProduct {
   id: string;
@@ -187,10 +191,12 @@ export class ProductsService {
           uploadError,
         );
         // Rollback inserted product record via soft delete if file upload fails
-        await client
-          .from('products')
-          .update({ deleted_at: new Date().toISOString() })
-          .eq('id', data.id);
+        await excludeSoftDeleted(
+          client
+            .from('products')
+            .update(buildSoftDeletePayload(farmerId, { table: 'products' }))
+            .eq('id', data.id),
+        );
         throw new InternalServerErrorException(
           uploadError.message ?? 'Failed to upload product image',
         );
@@ -205,14 +211,16 @@ export class ProductsService {
   async findAll(query: QueryProductDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let dbQuery = client
-      .from('products')
-      .select(
-        '*, profiles:farmer_id(id, name, phone, rating, avatar_url, district)',
-        {
-          count: 'exact',
-        },
-      );
+    let dbQuery = excludeSoftDeleted(
+      client
+        .from('products')
+        .select(
+          '*, profiles:farmer_id(id, name, phone, rating, avatar_url, district)',
+          {
+            count: 'exact',
+          },
+        ),
+    );
 
     // Status filter (default to 'active')
     if (query.status && query.status !== 'all') {
@@ -288,13 +296,14 @@ export class ProductsService {
   async findOne(id: string): Promise<FormattedProduct> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data, error } = await client
-      .from('products')
-      .select(
-        '*, profiles:farmer_id(id, name, phone, rating, avatar_url, district)',
-      )
-      .eq('id', id)
-      .single();
+    const { data, error } = await excludeSoftDeleted(
+      client
+        .from('products')
+        .select(
+          '*, profiles:farmer_id(id, name, phone, rating, avatar_url, district)',
+        )
+        .eq('id', id),
+    ).single();
 
     if (error || !data) {
       throw new NotFoundException(`Product with ID "${id}" not found`);
@@ -308,10 +317,12 @@ export class ProductsService {
   async findMyProducts(farmerId: string, query: QueryProductDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let dbQuery = client
-      .from('products')
-      .select('*', { count: 'exact' })
-      .eq('farmer_id', farmerId);
+    let dbQuery = excludeSoftDeleted(
+      client
+        .from('products')
+        .select('*', { count: 'exact' })
+        .eq('farmer_id', farmerId),
+    );
 
     if (query.status && query.status !== 'all') {
       dbQuery = dbQuery.eq('status', query.status);
@@ -382,11 +393,9 @@ export class ProductsService {
     const client = this.supabaseService.getAdminClient();
 
     // 1. Verify existence and ownership
-    const { data: existing, error: findError } = await client
-      .from('products')
-      .select('*')
-      .eq('id', id)
-      .single();
+    const { data: existing, error: findError } = await excludeSoftDeleted(
+      client.from('products').select('*').eq('id', id),
+    ).single();
 
     if (findError || !existing) {
       throw new NotFoundException(`Product with ID "${id}" not found`);
@@ -467,10 +476,9 @@ export class ProductsService {
       }
     }
 
-    const { data: updated, error: updateError } = await client
-      .from('products')
-      .update(updatePayload)
-      .eq('id', id)
+    const { data: updated, error: updateError } = await excludeSoftDeleted(
+      client.from('products').update(updatePayload).eq('id', id),
+    )
       .select()
       .single();
 
@@ -489,12 +497,10 @@ export class ProductsService {
   async remove(id: string, userId: string, userRole?: string) {
     const client = this.supabaseService.getAdminClient();
 
-    // 1. Verify existence and ownership
-    const { data: existing, error: findError } = await client
-      .from('products')
-      .select('*')
-      .eq('id', id)
-      .single();
+    // 1. Verify existence and ownership (active record only)
+    const { data: existing, error: findError } = await excludeSoftDeleted(
+      client.from('products').select('*').eq('id', id),
+    ).single();
 
     if (findError || !existing) {
       throw new NotFoundException(`Product with ID "${id}" not found`);
@@ -509,10 +515,12 @@ export class ProductsService {
     }
 
     // 2. Soft-delete from DB (preserve storage image so the product can be restored)
-    const { error: deleteError } = await client
-      .from('products')
-      .update({ deleted_at: new Date().toISOString() })
-      .eq('id', id);
+    const { error: deleteError } = await excludeSoftDeleted(
+      client
+        .from('products')
+        .update(buildSoftDeletePayload(userId, { table: 'products' }))
+        .eq('id', id),
+    );
 
     if (deleteError) {
       this.logger.error(`Failed to delete product ${id}`, deleteError);
@@ -538,11 +546,9 @@ export class ProductsService {
     const client = this.supabaseService.getAdminClient();
 
     // 1. Verify existence and ownership
-    const { data: existing, error: findError } = await client
-      .from('products')
-      .select('*')
-      .eq('id', id)
-      .single();
+    const { data: existing, error: findError } = await excludeSoftDeleted(
+      client.from('products').select('*').eq('id', id),
+    ).single();
 
     if (findError || !existing) {
       throw new NotFoundException(`Product with ID "${id}" not found`);
@@ -560,10 +566,9 @@ export class ProductsService {
     const imageUrl = await this.supabaseService.uploadProductImage(id, file);
 
     // 3. Update image_url in DB
-    const { data: updated, error: updateError } = await client
-      .from('products')
-      .update({ image_url: imageUrl })
-      .eq('id', id)
+    const { data: updated, error: updateError } = await excludeSoftDeleted(
+      client.from('products').update({ image_url: imageUrl }).eq('id', id),
+    )
       .select()
       .single();
 
@@ -610,11 +615,9 @@ export class ProductsService {
     const maxAttempts = 3;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const { data: existing, error: findError } = await client
-        .from('products')
-        .select('*')
-        .eq('id', productId)
-        .single();
+      const { data: existing, error: findError } = await excludeSoftDeleted(
+        client.from('products').select('*').eq('id', productId),
+      ).single();
 
       if (findError || !existing) {
         if (missingOk) {
@@ -628,14 +631,16 @@ export class ProductsService {
 
       const { quantity: nextQty, status: nextStatus } = computeNext(existing);
 
-      const { data: updated, error: updateError } = await client
-        .from('products')
-        .update({
-          quantity: nextQty,
-          status: nextStatus,
-        })
-        .eq('id', productId)
-        .eq('quantity', existing.quantity)
+      const { data: updated, error: updateError } = await excludeSoftDeleted(
+        client
+          .from('products')
+          .update({
+            quantity: nextQty,
+            status: nextStatus,
+          })
+          .eq('id', productId)
+          .eq('quantity', existing.quantity),
+      )
         .select()
         .single();
 
@@ -749,12 +754,13 @@ export class ProductsService {
       const now = new Date().toISOString();
       const client = this.supabaseService.getAdminClient();
 
-      const { data, error } = await client
-        .from('products')
-        .update({ status: 'expired' })
-        .eq('status', 'active')
-        .lt('end_time', now)
-        .select('id');
+      const { data, error } = await excludeSoftDeleted(
+        client
+          .from('products')
+          .update({ status: 'expired' })
+          .eq('status', 'active')
+          .lt('end_time', now),
+      ).select('id');
 
       if (error) {
         this.logger.error('Failed to expire overdue products', error);

@@ -39,6 +39,7 @@ model User {
   created_at     DateTime  @default(now())
   updated_at     DateTime  @updatedAt
   deleted_at     DateTime? @db.Timestamptz
+  deleted_by     String?   @db.Uuid
   nidUrl         String?   // NID কার্ডের ছবির লিংক
 
   @@index([deleted_at])
@@ -66,6 +67,7 @@ model Profile {
   created_at     DateTime  @default(now())
   updated_at     DateTime  @updatedAt
   deleted_at     DateTime? @db.Timestamptz
+  deleted_by     String?   @db.Uuid
 
   @@index([deleted_at])
   @@map("profiles")
@@ -90,6 +92,7 @@ model Product {
   end_time       DateTime  @db.Timestamptz
   created_at     DateTime  @default(now()) @db.Timestamptz
   deleted_at     DateTime? @db.Timestamptz
+  deleted_by     String?   @db.Uuid
 
   @@index([deleted_at])
   @@map("products")
@@ -106,6 +109,7 @@ model Bid {
   created_at     DateTime  @default(now()) @db.Timestamptz
   updated_at     DateTime  @default(now()) @updatedAt @db.Timestamptz
   deleted_at     DateTime? @db.Timestamptz
+  deleted_by     String?   @db.Uuid
 
   @@unique([product_id, buyer_id], name: "bid_higher")
   @@index([product_id, status])
@@ -129,6 +133,7 @@ model Negotiation {
   status          String?   @default("pending") // 'pending', 'accepted', 'rejected', 'countered', 'cancelled'
   created_at      DateTime  @default(now()) @db.Timestamptz
   deleted_at      DateTime? @db.Timestamptz
+  deleted_by      String?   @db.Uuid
 
   @@index([deleted_at])
   @@map("negotiations")
@@ -143,6 +148,7 @@ model NegotiationOffer {
   note           String?
   created_at     DateTime  @default(now()) @db.Timestamptz
   deleted_at     DateTime? @db.Timestamptz
+  deleted_by     String?   @db.Uuid
 
   @@index([deleted_at])
   @@map("negotiation_offers")
@@ -166,6 +172,7 @@ model DemandPost {
   confirmed_at       DateTime? @db.Timestamptz
   created_at         DateTime  @default(now()) @db.Timestamptz
   deleted_at         DateTime? @db.Timestamptz
+  deleted_by         String?   @db.Uuid
 
   @@index([deleted_at])
   @@map("demand_posts")
@@ -180,6 +187,7 @@ model DemandOffer {
   note        String?
   created_at  DateTime  @default(now()) @db.Timestamptz
   deleted_at  DateTime? @db.Timestamptz
+  deleted_by  String?   @db.Uuid
 
   @@index([deleted_at])
   @@map("demand_offers")
@@ -207,6 +215,7 @@ model Order {
   created_at          DateTime  @default(now()) @db.Timestamptz
   updated_at          DateTime  @default(now()) @updatedAt @db.Timestamptz
   deleted_at          DateTime? @db.Timestamptz
+  deleted_by          String?   @db.Uuid
 
   @@index([buyer_id, status])
   @@index([farmer_id, status])
@@ -229,6 +238,7 @@ model Wallet {
   created_at            DateTime  @default(now()) @db.Timestamptz
   updated_at            DateTime  @default(now()) @updatedAt @db.Timestamptz
   deleted_at            DateTime? @db.Timestamptz
+  deleted_by            String?   @db.Uuid
 
   @@index([deleted_at])
   @@map("wallets")
@@ -252,6 +262,7 @@ model WalletRequest {
   created_at            DateTime  @default(now()) @db.Timestamptz
   updated_at            DateTime  @default(now()) @updatedAt @db.Timestamptz
   deleted_at            DateTime? @db.Timestamptz
+  deleted_by            String?   @db.Uuid
 
   @@index([user_id])
   @@index([status])
@@ -280,6 +291,7 @@ model Transaction {
   metadata        Json?     @default("{}")
   created_at      DateTime  @default(now()) @db.Timestamptz
   deleted_at      DateTime? @db.Timestamptz
+  deleted_by      String?   @db.Uuid
 
   @@index([user_id, created_at])
   @@index([order_id])
@@ -306,6 +318,7 @@ model EscrowLock {
   created_at         DateTime  @default(now()) @db.Timestamptz
   updated_at         DateTime  @default(now()) @updatedAt @db.Timestamptz
   deleted_at         DateTime? @db.Timestamptz
+  deleted_by         String?   @db.Uuid
 
   @@index([buyer_id, status])
   @@index([farmer_id, status])
@@ -327,6 +340,7 @@ model BidReservation {
   created_at      DateTime  @default(now()) @db.Timestamptz
   updated_at      DateTime  @default(now()) @updatedAt @db.Timestamptz
   deleted_at      DateTime? @db.Timestamptz
+  deleted_by      String?   @db.Uuid
 
   @@unique([product_id, buyer_id])
   @@index([product_id, status])
@@ -349,6 +363,7 @@ model EscrowTransaction {
   metadata        Json?     @default("{}")
   created_at      DateTime  @default(now()) @db.Timestamptz
   deleted_at      DateTime? @db.Timestamptz
+  deleted_by      String?   @db.Uuid
 
   @@index([escrow_id])
   @@index([order_id])
@@ -369,6 +384,7 @@ model Commission {
   status            String    @default("collected")
   created_at        DateTime  @default(now()) @db.Timestamptz
   deleted_at        DateTime? @db.Timestamptz
+  deleted_by        String?   @db.Uuid
 
   @@index([deleted_at])
   @@map("commissions")
@@ -390,6 +406,7 @@ model Dispute {
   created_at      DateTime  @default(now()) @db.Timestamptz
   updated_at      DateTime  @default(now()) @updatedAt @db.Timestamptz
   deleted_at      DateTime? @db.Timestamptz
+  deleted_by      String?   @db.Uuid
 
   @@index([status])
   @@index([deleted_at])
@@ -406,6 +423,7 @@ model FinancialPolicy {
   updated_by                          String?   @db.Uuid
   updated_at                          DateTime  @default(now()) @updatedAt @db.Timestamptz
   deleted_at                          DateTime? @db.Timestamptz
+  deleted_by                          String?   @db.Uuid
 
   @@index([deleted_at])
   @@map("financial_policies")
@@ -420,6 +438,7 @@ model AuditLog {
   details     Json?     @default("{}")
   created_at  DateTime  @default(now()) @db.Timestamptz
   deleted_at  DateTime? @db.Timestamptz
+  deleted_by  String?   @db.Uuid
 
   @@index([admin_id])
   @@index([entity_type, entity_id])
@@ -444,6 +463,7 @@ model BuyingGroup {
   status            String?   @default("open") // 'open', 'active', 'fulfilled', 'cancelled'
   created_at        DateTime  @default(now()) @db.Timestamptz
   deleted_at        DateTime? @db.Timestamptz
+  deleted_by        String?   @db.Uuid
 
   @@index([deleted_at])
   @@map("buying_groups")
@@ -457,9 +477,9 @@ model GroupMember {
   is_paid               Boolean?  @default(false)
   joined_at             DateTime  @default(now()) @db.Timestamptz
   deleted_at            DateTime? @db.Timestamptz
+  deleted_by            String?   @db.Uuid
 
-  // Active-row uniqueness (group_id, user_id) WHERE deleted_at IS NULL is enforced via partial unique index in SQL migrations
-  @@index([group_id, user_id])
+  @@unique([group_id, user_id])
   @@index([deleted_at])
   @@map("group_members")
 }
@@ -471,6 +491,7 @@ model GroupMessage {
   message    String
   created_at DateTime  @default(now()) @db.Timestamptz
   deleted_at DateTime? @db.Timestamptz
+  deleted_by String?   @db.Uuid
 
   @@index([deleted_at])
   @@map("group_messages")
@@ -486,6 +507,7 @@ model Review {
   comment     String?
   created_at  DateTime  @default(now()) @db.Timestamptz
   deleted_at  DateTime? @db.Timestamptz
+  deleted_by  String?   @db.Uuid
 
   @@unique([reviewer_id, order_id])
   @@index([deleted_at])
@@ -503,6 +525,7 @@ model Notification {
   metadata   Json?     @default("{}")
   created_at DateTime  @default(now()) @db.Timestamptz
   deleted_at DateTime? @db.Timestamptz
+  deleted_by String?   @db.Uuid
 
   @@index([deleted_at])
   @@map("notifications")
@@ -516,6 +539,7 @@ model FcmToken {
   created_at  DateTime  @default(now()) @db.Timestamptz
   updated_at  DateTime  @default(now()) @updatedAt @db.Timestamptz
   deleted_at  DateTime? @db.Timestamptz
+  deleted_by  String?   @db.Uuid
 
   @@index([user_id])
   @@index([deleted_at])
@@ -530,6 +554,7 @@ model TokenBlacklist {
   reason     String?
   created_at DateTime  @default(now()) @db.Timestamptz
   deleted_at DateTime? @db.Timestamptz
+  deleted_by String?   @db.Uuid
 
   @@index([deleted_at])
   @@map("jwt_blacklist")
@@ -551,6 +576,7 @@ model Advertisement {
   created_at    DateTime  @default(now()) @db.Timestamptz
   updated_at    DateTime  @default(now()) @updatedAt @db.Timestamptz
   deleted_at    DateTime? @db.Timestamptz
+  deleted_by    String?   @db.Uuid
 
   @@index([type, is_active])
   @@index([is_active, display_order])

@@ -411,13 +411,15 @@ describe('ProductsService', () => {
       fromMock.mockReturnValueOnce({
         select: jest.fn().mockReturnThis(),
         eq: jest.fn().mockReturnThis(),
+        is: jest.fn().mockReturnThis(),
         single: jest
           .fn()
           .mockResolvedValue({ data: existingProduct, error: null }),
       });
       fromMock.mockReturnValueOnce({
         update: updateMock,
-        eq: jest.fn().mockResolvedValue({ error: null }),
+        eq: jest.fn().mockReturnThis(),
+        is: jest.fn().mockResolvedValue({ error: null }),
       });
 
       supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
@@ -429,7 +431,10 @@ describe('ProductsService', () => {
         message: 'Product deleted successfully',
       });
       expect(updateMock).toHaveBeenCalledWith(
-        expect.objectContaining({ deleted_at: expect.any(String) }),
+        expect.objectContaining({
+          deleted_at: expect.any(String),
+          deleted_by: 'farmer-owner-uuid',
+        }),
       );
       expect(supabaseMock.deleteProductImage).not.toHaveBeenCalled();
     });

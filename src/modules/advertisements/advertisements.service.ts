@@ -13,6 +13,10 @@ import {
   QueryAdvertisementDto,
   AdminQueryAdvertisementDto,
 } from './dto';
+import {
+  buildSoftDeletePayload,
+  excludeSoftDeleted,
+} from '../../common/soft-delete/soft-delete.helper';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -151,11 +155,9 @@ export class AdvertisementsService {
       }
       this.assertUuid(productId, 'productId');
 
-      const { data: product, error } = await client
-        .from('products')
-        .select('id')
-        .eq('id', productId)
-        .single();
+      const { data: product, error } = await excludeSoftDeleted(
+        client.from('products').select('id').eq('id', productId),
+      ).single();
 
       if (error || !product) {
         throw new NotFoundException('Referenced product not found');
@@ -177,11 +179,9 @@ export class AdvertisementsService {
       }
       this.assertUuid(demandId, 'demandId');
 
-      const { data: demand, error } = await client
-        .from('demand_posts')
-        .select('id')
-        .eq('id', demandId)
-        .single();
+      const { data: demand, error } = await excludeSoftDeleted(
+        client.from('demand_posts').select('id').eq('id', demandId),
+      ).single();
 
       if (error || !demand) {
         throw new NotFoundException('Referenced demand not found');
@@ -265,20 +265,24 @@ export class AdvertisementsService {
 
     const [productsRes, demandsRes] = await Promise.all([
       productIds.length > 0
-        ? client
-            .from('products')
-            .select(
-              'id, product_name, image_url, minimum_price, quantity, unit, category, trade_type, status',
-            )
-            .in('id', productIds)
+        ? excludeSoftDeleted(
+            client
+              .from('products')
+              .select(
+                'id, product_name, image_url, minimum_price, quantity, unit, category, trade_type, status',
+              )
+              .in('id', productIds),
+          )
         : Promise.resolve({ data: [], error: null }),
       demandIds.length > 0
-        ? client
-            .from('demand_posts')
-            .select(
-              'id, product_name, image_url, calling_price, quantity, delivery_location, trade_type, status',
-            )
-            .in('id', demandIds)
+        ? excludeSoftDeleted(
+            client
+              .from('demand_posts')
+              .select(
+                'id, product_name, image_url, calling_price, quantity, delivery_location, trade_type, status',
+              )
+              .in('id', demandIds),
+          )
         : Promise.resolve({ data: [], error: null }),
     ]);
 
@@ -405,10 +409,12 @@ export class AdvertisementsService {
     const to = from + limit - 1;
     const nowIso = new Date().toISOString();
 
-    let dbQuery = client
-      .from('advertisements')
-      .select('*', { count: 'exact' })
-      .eq('is_active', true)
+    let dbQuery = excludeSoftDeleted(
+      client
+        .from('advertisements')
+        .select('*', { count: 'exact' })
+        .eq('is_active', true),
+    )
       .or(`start_date.is.null,start_date.lte.${nowIso}`)
       .or(`end_date.is.null,end_date.gte.${nowIso}`);
 
@@ -450,7 +456,9 @@ export class AdvertisementsService {
     const to = from + limit - 1;
     const isActiveFilter = query.isActive ?? query.is_active;
 
-    let dbQuery = client.from('advertisements').select('*', { count: 'exact' });
+    let dbQuery = excludeSoftDeleted(
+      client.from('advertisements').select('*', { count: 'exact' }),
+    );
 
     if (query.type) {
       dbQuery = dbQuery.eq('type', query.type);
@@ -492,11 +500,9 @@ export class AdvertisementsService {
     this.assertUuid(id, 'advertisement id');
     const client = this.supabaseService.getAdminClient();
 
-    const fetchRes = await client
-      .from('advertisements')
-      .select('*')
-      .eq('id', id)
-      .single();
+    const fetchRes = await excludeSoftDeleted(
+      client.from('advertisements').select('*').eq('id', id),
+    ).single();
 
     const row = fetchRes.data as AdvertisementRow | null;
     if (fetchRes.error || !row) {
@@ -517,11 +523,9 @@ export class AdvertisementsService {
     this.assertUuid(id, 'advertisement id');
     const client = this.supabaseService.getAdminClient();
 
-    const fetchRes = await client
-      .from('advertisements')
-      .select('*')
-      .eq('id', id)
-      .single();
+    const fetchRes = await excludeSoftDeleted(
+      client.from('advertisements').select('*').eq('id', id),
+    ).single();
 
     const current = fetchRes.data as AdvertisementRow | null;
     if (fetchRes.error || !current) {
@@ -628,10 +632,9 @@ export class AdvertisementsService {
       updatePayload.banner_url = providedBannerUrl;
     }
 
-    const updateRes = await client
-      .from('advertisements')
-      .update(updatePayload)
-      .eq('id', id)
+    const updateRes = await excludeSoftDeleted(
+      client.from('advertisements').update(updatePayload).eq('id', id),
+    )
       .select('*')
       .single();
 
@@ -665,11 +668,9 @@ export class AdvertisementsService {
     this.assertUuid(id, 'advertisement id');
     const client = this.supabaseService.getAdminClient();
 
-    const fetchRes = await client
-      .from('advertisements')
-      .select('*')
-      .eq('id', id)
-      .single();
+    const fetchRes = await excludeSoftDeleted(
+      client.from('advertisements').select('*').eq('id', id),
+    ).single();
 
     const current = fetchRes.data as AdvertisementRow | null;
     if (fetchRes.error || !current) {
@@ -681,13 +682,15 @@ export class AdvertisementsService {
       id,
     );
 
-    const updateRes = await client
-      .from('advertisements')
-      .update({
-        banner_url: newBannerUrl,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', id)
+    const updateRes = await excludeSoftDeleted(
+      client
+        .from('advertisements')
+        .update({
+          banner_url: newBannerUrl,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', id),
+    )
       .select('*')
       .single();
 
@@ -711,17 +714,18 @@ export class AdvertisementsService {
     return enriched;
   }
 
-  // ─── 7. Delete Advertisement (Admin) ────────────────────────────────────────
+  // ─── 7. Soft-Delete Advertisement (Admin) ───────────────────────────────────
 
-  async remove(id: string): Promise<{ success: boolean; message: string }> {
+  async remove(
+    id: string,
+    deletedBy?: string,
+  ): Promise<{ success: boolean; message: string }> {
     this.assertUuid(id, 'advertisement id');
     const client = this.supabaseService.getAdminClient();
 
-    const fetchRes = await client
-      .from('advertisements')
-      .select('id, banner_url')
-      .eq('id', id)
-      .single();
+    const fetchRes = await excludeSoftDeleted(
+      client.from('advertisements').select('id, banner_url').eq('id', id),
+    ).single();
 
     const existing = fetchRes.data as {
       id: string;
@@ -731,11 +735,18 @@ export class AdvertisementsService {
       throw new NotFoundException('Advertisement not found');
     }
 
-    const now = new Date().toISOString();
-    const { error: deleteError } = await client
-      .from('advertisements')
-      .update({ deleted_at: now, is_active: false, updated_at: now })
-      .eq('id', id);
+    // Soft-delete and deactivate while preserving stored banner for restoration
+    const { error: deleteError } = await excludeSoftDeleted(
+      client
+        .from('advertisements')
+        .update(
+          buildSoftDeletePayload(deletedBy, {
+            table: 'advertisements',
+            extra: { is_active: false },
+          }),
+        )
+        .eq('id', id),
+    );
 
     if (deleteError) {
       this.logger.error('Failed to delete advertisement', deleteError);

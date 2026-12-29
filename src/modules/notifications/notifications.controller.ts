@@ -3,8 +3,10 @@ import {
   Get,
   Post,
   Patch,
+  Delete,
   Body,
   Param,
+  Query,
   UseGuards,
   UnauthorizedException,
   HttpCode,
@@ -138,5 +140,49 @@ export class NotificationsController {
       success: true,
       data: notification,
     };
+  }
+
+  @Delete('fcm-token')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Soft-delete a registered FCM device token for the logged-in user',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'FCM token soft-deleted successfully.',
+  })
+  async removeFcmToken(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body('token') bodyToken?: string,
+    @Query('token') queryToken?: string,
+  ) {
+    const { userId, role } = this.extractUser(user);
+    return this.notificationsService.removeFcmToken(
+      userId,
+      bodyToken ?? queryToken ?? '',
+      role,
+    );
+  }
+
+  @Delete(':id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Soft-delete a notification (Owner or Admin)',
+  })
+  @ApiParam({ name: 'id', description: 'Notification UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Notification soft-deleted successfully.',
+  })
+  async remove(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const { userId, role } = this.extractUser(user);
+    return this.notificationsService.remove(id, userId, role);
   }
 }

@@ -13,6 +13,10 @@ import { CreateBidDto } from './dto/create-bid.dto';
 import { EscrowService } from '../wallet/escrow.service';
 import { OrdersService } from '../orders/orders.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import {
+  buildSoftDeletePayload,
+  excludeSoftDeleted,
+} from '../../common/soft-delete/soft-delete.helper';
 
 export interface FormattedBid {
   id: string;
@@ -100,11 +104,9 @@ export class BidsService {
     }
 
     // 1. Fetch product details
-    const { data: product, error: prodError } = await client
-      .from('products')
-      .select('*')
-      .eq('id', productId)
-      .single();
+    const { data: product, error: prodError } = await excludeSoftDeleted(
+      client.from('products').select('*').eq('id', productId),
+    ).single();
 
     if (prodError || !product) {
       throw new NotFoundException(`Product with ID "${productId}" not found`);
@@ -156,10 +158,12 @@ export class BidsService {
     }
 
     // 7. Validate amount > current highest bid
-    const { data: highestBid } = await client
-      .from('bids')
-      .select('amount, buyer_id')
-      .eq('product_id', productId)
+    const { data: highestBid } = await excludeSoftDeleted(
+      client
+        .from('bids')
+        .select('amount, buyer_id')
+        .eq('product_id', productId),
+    )
       .order('amount', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -189,6 +193,7 @@ export class BidsService {
       amount,
       created_at: timestamp,
       deleted_at: null,
+      deleted_by: null,
     };
     if (reservationResult?.reservationId) {
       bidPayload.status = 'active';
@@ -259,13 +264,14 @@ export class BidsService {
   async getBidsForProduct(productId: string): Promise<FormattedBid[]> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data, error } = await client
-      .from('bids')
-      .select(
-        '*, profiles:buyer_id(id, name, phone, rating, avatar_url, district)',
-      )
-      .eq('product_id', productId)
-      .order('amount', { ascending: false });
+    const { data, error } = await excludeSoftDeleted(
+      client
+        .from('bids')
+        .select(
+          '*, profiles:buyer_id(id, name, phone, rating, avatar_url, district)',
+        )
+        .eq('product_id', productId),
+    ).order('amount', { ascending: false });
 
     if (error) {
       this.logger.error(`Failed to get bids for product ${productId}`, error);
@@ -283,11 +289,9 @@ export class BidsService {
     const client = this.supabaseService.getAdminClient();
 
     // 1. Fetch product to verify endTime
-    const { data: product, error: prodError } = await client
-      .from('products')
-      .select('*')
-      .eq('id', productId)
-      .single();
+    const { data: product, error: prodError } = await excludeSoftDeleted(
+      client.from('products').select('*').eq('id', productId),
+    ).single();
 
     if (prodError || !product) {
       throw new NotFoundException(`Product with ID "${productId}" not found`);
@@ -304,12 +308,14 @@ export class BidsService {
     }
 
     // 2. Fetch the top bid
-    const { data: topBid, error: bidError } = await client
-      .from('bids')
-      .select(
-        '*, profiles:buyer_id(id, name, phone, rating, avatar_url, district)',
-      )
-      .eq('product_id', productId)
+    const { data: topBid, error: bidError } = await excludeSoftDeleted(
+      client
+        .from('bids')
+        .select(
+          '*, profiles:buyer_id(id, name, phone, rating, avatar_url, district)',
+        )
+        .eq('product_id', productId),
+    )
       .order('amount', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -348,11 +354,12 @@ export class BidsService {
   async getMyBids(buyerId: string): Promise<FormattedBid[]> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data, error } = await client
-      .from('bids')
-      .select('*, products:product_id(*)')
-      .eq('buyer_id', buyerId)
-      .order('created_at', { ascending: false });
+    const { data, error } = await excludeSoftDeleted(
+      client
+        .from('bids')
+        .select('*, products:product_id(*)')
+        .eq('buyer_id', buyerId),
+    ).order('created_at', { ascending: false });
 
     if (error) {
       this.logger.error(`Failed to get bids for buyer ${buyerId}`, error);
@@ -367,11 +374,9 @@ export class BidsService {
   async closeAuction(productId: string, actorId?: string, actorRole?: string) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: product, error: prodError } = await client
-      .from('products')
-      .select('*')
-      .eq('id', productId)
-      .single();
+    const { data: product, error: prodError } = await excludeSoftDeleted(
+      client.from('products').select('*').eq('id', productId),
+    ).single();
 
     if (prodError || !product) {
       throw new NotFoundException(`Auction product "${productId}" not found`);
@@ -406,12 +411,14 @@ export class BidsService {
     }
 
     // Identify highest valid bid
-    const { data: topBid, error: bidError } = await client
-      .from('bids')
-      .select(
-        '*, profiles:buyer_id(id, name, phone, rating, avatar_url, district)',
-      )
-      .eq('product_id', productId)
+    const { data: topBid, error: bidError } = await excludeSoftDeleted(
+      client
+        .from('bids')
+        .select(
+          '*, profiles:buyer_id(id, name, phone, rating, avatar_url, district)',
+        )
+        .eq('product_id', productId),
+    )
       .order('amount', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -526,11 +533,9 @@ export class BidsService {
   async cancelAuction(productId: string, userId: string, userRole?: string) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: product, error: prodError } = await client
-      .from('products')
-      .select('*')
-      .eq('id', productId)
-      .single();
+    const { data: product, error: prodError } = await excludeSoftDeleted(
+      client.from('products').select('*').eq('id', productId),
+    ).single();
 
     if (prodError || !product) {
       throw new NotFoundException(`Auction product "${productId}" not found`);
@@ -579,12 +584,13 @@ export class BidsService {
   async cancelBid(productId: string, buyerId: string, userRole?: string) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: bid, error: bidError } = await client
-      .from('bids')
-      .select('*')
-      .eq('product_id', productId)
-      .eq('buyer_id', buyerId)
-      .maybeSingle();
+    const { data: bid, error: bidError } = await excludeSoftDeleted(
+      client
+        .from('bids')
+        .select('*')
+        .eq('product_id', productId)
+        .eq('buyer_id', buyerId),
+    ).maybeSingle();
 
     if (bidError || !bid) {
       throw new NotFoundException(
@@ -627,6 +633,77 @@ export class BidsService {
       buyerId,
       releasedAmount: releaseResult?.releasedAmount ?? Number(bid.amount),
       status: 'cancelled',
+    };
+  }
+
+  // ─── 8. Soft-Delete Bid (Owner Buyer or Admin) ──────────────────────────────
+
+  async remove(
+    bidId: string,
+    userId: string,
+    userRole?: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: bid, error: bidError } = await excludeSoftDeleted(
+      client.from('bids').select('*').eq('id', bidId),
+    ).single();
+
+    if (bidError || !bid) {
+      throw new NotFoundException(`Bid with ID "${bidId}" not found`);
+    }
+
+    const isOwner = bid.buyer_id === userId;
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+
+    if (!isOwner && !isAdmin) {
+      throw new ForbiddenException(
+        'You do not have permission to delete this bid',
+      );
+    }
+
+    if (bid.status === 'won' && !isAdmin) {
+      throw new BadRequestException('Cannot delete a winning bid');
+    }
+
+    if (bid.status === 'active' && this.escrowService) {
+      if (!isAdmin) {
+        const policy = await this.escrowService.getPolicy();
+        if (!policy.activeBidCancelAllowed) {
+          throw new ForbiddenException(
+            'Deleting an active auction bid is disabled by platform policy',
+          );
+        }
+      }
+
+      await this.escrowService.releaseBidReservation({
+        buyerId: bid.buyer_id,
+        productId: bid.product_id,
+        reason: 'cancelled',
+        idempotencyKey: `soft-delete-bid-${bid.product_id}-${bid.buyer_id}-${bid.id}`,
+      });
+    }
+
+    const { error: deleteErr } = await excludeSoftDeleted(
+      client
+        .from('bids')
+        .update(
+          buildSoftDeletePayload(userId, {
+            table: 'bids',
+            extra: { status: 'cancelled' },
+          }),
+        )
+        .eq('id', bidId),
+    );
+
+    if (deleteErr) {
+      this.logger.error(`Failed to soft-delete bid ${bidId}`, deleteErr);
+      throw new InternalServerErrorException('Failed to delete bid');
+    }
+
+    return {
+      success: true,
+      message: 'Bid deleted successfully',
     };
   }
 }

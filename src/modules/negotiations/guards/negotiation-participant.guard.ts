@@ -6,6 +6,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../supabase/supabase.service';
+import { excludeSoftDeleted } from '../../../common/soft-delete/soft-delete.helper';
 
 @Injectable()
 export class NegotiationParticipantGuard implements CanActivate {
@@ -27,11 +28,9 @@ export class NegotiationParticipantGuard implements CanActivate {
     }
 
     const client = this.supabaseService.getAdminClient();
-    const { data: negotiation, error } = await client
-      .from('negotiations')
-      .select('*')
-      .eq('id', negotiationId)
-      .single();
+    const { data: negotiation, error } = await excludeSoftDeleted(
+      client.from('negotiations').select('*').eq('id', negotiationId),
+    ).single();
 
     if (error || !negotiation) {
       throw new NotFoundException(

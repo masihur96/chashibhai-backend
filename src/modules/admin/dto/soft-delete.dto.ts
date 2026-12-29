@@ -1,25 +1,16 @@
-import { IsOptional, IsInt, Min, Max, IsIn, IsBoolean } from 'class-validator';
-import { Type, Transform } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform, Type } from 'class-transformer';
+import { IsBoolean, IsInt, IsOptional, Max, Min } from 'class-validator';
 
 export class SoftDeletedListQueryDto {
-  @ApiPropertyOptional({
-    description: 'Sort direction by deleted_at timestamp',
-    enum: ['asc', 'desc'],
-    default: 'desc',
-  })
-  @IsOptional()
-  @IsIn(['asc', 'desc'])
-  sortOrder?: 'asc' | 'desc' = 'desc';
-
-  @ApiPropertyOptional({ description: 'Page number', default: 1 })
+  @ApiPropertyOptional({ default: 1, minimum: 1 })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
   page?: number = 1;
 
-  @ApiPropertyOptional({ description: 'Items per page', default: 20 })
+  @ApiPropertyOptional({ default: 20, minimum: 1, maximum: 100 })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -30,12 +21,12 @@ export class SoftDeletedListQueryDto {
 
 export class RestoreSoftDeletedQueryDto {
   @ApiPropertyOptional({
-    description:
-      'When restoring a parent record such as buying_groups, also restore child records soft-deleted at the same timestamp',
     default: false,
+    description:
+      'When true, also restores soft-deleted child records (e.g. demand_offers, group_members, group_messages, negotiation_offers).',
   })
   @IsOptional()
-  @Transform(({ value }) => value === 'true' || value === true)
+  @Transform(({ value }) => value === true || value === 'true' || value === '1')
   @IsBoolean()
   cascade?: boolean = false;
 }

@@ -6,6 +6,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../supabase/supabase.service';
+import { excludeSoftDeleted } from '../../../common/soft-delete/soft-delete.helper';
 
 @Injectable()
 export class OrderParticipantGuard implements CanActivate {
@@ -27,11 +28,9 @@ export class OrderParticipantGuard implements CanActivate {
     }
 
     const client = this.supabaseService.getAdminClient();
-    const { data: order, error } = await client
-      .from('orders')
-      .select('*')
-      .eq('id', orderId)
-      .single();
+    const { data: order, error } = await excludeSoftDeleted(
+      client.from('orders').select('*').eq('id', orderId),
+    ).single();
 
     if (error || !order) {
       throw new NotFoundException(`Order with ID "${orderId}" not found`);

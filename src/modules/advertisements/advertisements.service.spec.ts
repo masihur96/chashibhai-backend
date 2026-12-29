@@ -523,7 +523,7 @@ describe('AdvertisementsService', () => {
         )
         .mockReturnValueOnce(updateChain);
 
-      const result = await service.remove(adId);
+      const result = await service.remove(adId, adminId);
 
       expect(result).toEqual({
         success: true,
@@ -532,7 +532,9 @@ describe('AdvertisementsService', () => {
       expect(updateChain.update).toHaveBeenCalledWith(
         expect.objectContaining({
           deleted_at: expect.any(String),
+          deleted_by: adminId,
           is_active: false,
+          updated_at: expect.any(String),
         }),
       );
       expect(

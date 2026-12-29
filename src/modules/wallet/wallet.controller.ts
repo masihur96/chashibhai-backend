@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  Delete,
   Body,
   Param,
   Query,
@@ -241,6 +242,26 @@ export class WalletController {
       success: true,
       data: request,
     };
+  }
+
+  // ─── 6b. DELETE /requests/:id (Soft-delete wallet request) ─────────────────
+
+  @Delete('requests/:id')
+  @ApiOperation({
+    summary:
+      'Soft-delete a pending or rejected wallet deposit/withdrawal request (Owner or Admin)',
+  })
+  @ApiParam({ name: 'id', description: 'Wallet request UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Wallet request soft-deleted successfully.',
+  })
+  async removeWalletRequest(
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+  ) {
+    const { userId, role } = this.extractUser(user);
+    return this.walletService.removeWalletRequest(id, userId, role);
   }
 
   // ─── 7. GET /transactions (Transaction history) ────────────────────────────

@@ -12,6 +12,11 @@ import { ProductsService } from '../products/products.service';
 import { NegotiationsGateway } from './negotiations.gateway';
 import { CreateNegotiationDto } from './dto/create-negotiation.dto';
 import { CreateOfferDto } from './dto/create-offer.dto';
+import {
+  buildSoftDeletePayload,
+  excludeSoftDeleted,
+  filterActiveRows,
+} from '../../common/soft-delete/soft-delete.helper';
 
 export interface FormattedOfferSender {
   id: string;
@@ -100,7 +105,7 @@ export class NegotiationsService {
    */
   private formatNegotiation(raw: any): FormattedNegotiation {
     const rawOffers = Array.isArray(raw.negotiation_offers)
-      ? [...raw.negotiation_offers].sort(
+      ? [...filterActiveRows(raw.negotiation_offers)].sort(
           (a, b) =>
             new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
         )
@@ -226,11 +231,9 @@ export class NegotiationsService {
 
     if (productId) {
       // Buyer on product
-      const { data: product, error: prodError } = await client
-        .from('products')
-        .select('*')
-        .eq('id', productId)
-        .single();
+      const { data: product, error: prodError } = await excludeSoftDeleted(
+        client.from('products').select('*').eq('id', productId),
+      ).single();
 
       if (prodError || !product) {
         throw new NotFoundException(`Product with ID "${productId}" not found`);
@@ -279,11 +282,9 @@ export class NegotiationsService {
       farmerId = product.farmer_id;
     } else {
       // Farmer on demand post
-      const { data: demand } = await client
-        .from('demand_posts')
-        .select('*')
-        .eq('id', demandId!)
-        .maybeSingle();
+      const { data: demand } = await excludeSoftDeleted(
+        client.from('demand_posts').select('*').eq('id', demandId!),
+      ).maybeSingle();
 
       if (demand) {
         if (demand.buyer_id === userId) {
@@ -305,15 +306,17 @@ export class NegotiationsService {
       }
     }
 
-    // Check for existing open negotiation
-    const { data: existing } = await client
-      .from('negotiations')
-      .select(
-        '*, products(*), negotiation_offers(*, sender:sender_id(id, name, avatar_url)), buyer:buyer_id(id, name, phone, avatar_url), farmer:farmer_id(id, name, phone, avatar_url)',
-      )
-      .eq('buyer_id', buyerId)
-      .eq('farmer_id', farmerId)
-      .in('status', ['pending', 'countered'])
+    // Check for existing open active negotiation
+    const { data: existing } = await excludeSoftDeleted(
+      client
+        .from('negotiations')
+        .select(
+          '*, products(*), negotiation_offers(*, sender:sender_id(id, name, avatar_url)), buyer:buyer_id(id, name, phone, avatar_url), farmer:farmer_id(id, name, phone, avatar_url)',
+        )
+        .eq('buyer_id', buyerId)
+        .eq('farmer_id', farmerId)
+        .in('status', ['pending', 'countered']),
+    )
       .match(productId ? { product_id: productId } : { demand_id: demandId })
       .maybeSingle();
 
@@ -391,13 +394,14 @@ export class NegotiationsService {
   async findMyNegotiations(userId: string): Promise<FormattedNegotiation[]> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data, error } = await client
-      .from('negotiations')
-      .select(
-        '*, products(*), negotiation_offers(*, sender:sender_id(id, name, avatar_url)), buyer:buyer_id(id, name, phone, avatar_url), farmer:farmer_id(id, name, phone, avatar_url)',
-      )
-      .or(`buyer_id.eq.${userId},farmer_id.eq.${userId}`)
-      .order('created_at', { ascending: false });
+    const { data, error } = await excludeSoftDeleted(
+      client
+        .from('negotiations')
+        .select(
+          '*, products(*), negotiation_offers(*, sender:sender_id(id, name, avatar_url)), buyer:buyer_id(id, name, phone, avatar_url), farmer:farmer_id(id, name, phone, avatar_url)',
+        )
+        .or(`buyer_id.eq.${userId},farmer_id.eq.${userId}`),
+    ).order('created_at', { ascending: false });
 
     if (error) {
       this.logger.error(`Failed to list negotiations for ${userId}`, error);
@@ -418,11 +422,9 @@ export class NegotiationsService {
   ): Promise<FormattedNegotiation[]> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: product, error: prodError } = await client
-      .from('products')
-      .select('id, farmer_id')
-      .eq('id', productId)
-      .single();
+    const { data: product, error: prodError } = await excludeSoftDeleted(
+      client.from('products').select('id, farmer_id').eq('id', productId),
+    ).single();
 
     if (prodError || !product) {
       throw new NotFoundException(`Product with ID "${productId}" not found`);
@@ -431,12 +433,14 @@ export class NegotiationsService {
     const isOwnerOrAdmin =
       product.farmer_id === userId || userRole?.toUpperCase() === 'ADMIN';
 
-    let query = client
-      .from('negotiations')
-      .select(
-        '*, products(*), negotiation_offers(*, sender:sender_id(id, name, avatar_url)), buyer:buyer_id(id, name, phone, avatar_url), farmer:farmer_id(id, name, phone, avatar_url)',
-      )
-      .eq('product_id', productId);
+    let query = excludeSoftDeleted(
+      client
+        .from('negotiations')
+        .select(
+          '*, products(*), negotiation_offers(*, sender:sender_id(id, name, avatar_url)), buyer:buyer_id(id, name, phone, avatar_url), farmer:farmer_id(id, name, phone, avatar_url)',
+        )
+        .eq('product_id', productId),
+    );
 
     if (!isOwnerOrAdmin) {
       query = query.eq('buyer_id', userId);
@@ -468,13 +472,14 @@ export class NegotiationsService {
   ): Promise<FormattedNegotiation> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data, error } = await client
-      .from('negotiations')
-      .select(
-        '*, products(*), negotiation_offers(*, sender:sender_id(id, name, avatar_url)), buyer:buyer_id(id, name, phone, avatar_url, rating), farmer:farmer_id(id, name, phone, avatar_url, rating)',
-      )
-      .eq('id', negotiationId)
-      .single();
+    const { data, error } = await excludeSoftDeleted(
+      client
+        .from('negotiations')
+        .select(
+          '*, products(*), negotiation_offers(*, sender:sender_id(id, name, avatar_url)), buyer:buyer_id(id, name, phone, avatar_url, rating), farmer:farmer_id(id, name, phone, avatar_url, rating)',
+        )
+        .eq('id', negotiationId),
+    ).single();
 
     if (error || !data) {
       throw new NotFoundException(
@@ -506,11 +511,9 @@ export class NegotiationsService {
   ) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: negotiation, error: negError } = await client
-      .from('negotiations')
-      .select('*')
-      .eq('id', negotiationId)
-      .single();
+    const { data: negotiation, error: negError } = await excludeSoftDeleted(
+      client.from('negotiations').select('*').eq('id', negotiationId),
+    ).single();
 
     if (negError || !negotiation) {
       throw new NotFoundException(
@@ -556,11 +559,12 @@ export class NegotiationsService {
       dto.quantity !== null &&
       offerQuantity !== null
     ) {
-      const { data: product, error: prodError } = await client
-        .from('products')
-        .select('id, quantity, status, unit')
-        .eq('id', negotiation.product_id)
-        .single();
+      const { data: product, error: prodError } = await excludeSoftDeleted(
+        client
+          .from('products')
+          .select('id, quantity, status, unit')
+          .eq('id', negotiation.product_id),
+      ).single();
 
       if (prodError || !product) {
         throw new NotFoundException(
@@ -657,11 +661,12 @@ export class NegotiationsService {
   ) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: negotiation, error: negError } = await client
-      .from('negotiations')
-      .select('*, negotiation_offers(*)')
-      .eq('id', negotiationId)
-      .single();
+    const { data: negotiation, error: negError } = await excludeSoftDeleted(
+      client
+        .from('negotiations')
+        .select('*, negotiation_offers(*)')
+        .eq('id', negotiationId),
+    ).single();
 
     if (negError || !negotiation) {
       throw new NotFoundException(
@@ -687,9 +692,9 @@ export class NegotiationsService {
       throw new BadRequestException('Cannot accept a rejected negotiation');
     }
 
-    // Get latest offer
+    // Get latest active offer
     const offers = Array.isArray(negotiation.negotiation_offers)
-      ? [...negotiation.negotiation_offers].sort(
+      ? [...filterActiveRows(negotiation.negotiation_offers)].sort(
           (a, b) =>
             new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
         )
@@ -819,11 +824,9 @@ export class NegotiationsService {
   ) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: negotiation, error: negError } = await client
-      .from('negotiations')
-      .select('*')
-      .eq('id', negotiationId)
-      .single();
+    const { data: negotiation, error: negError } = await excludeSoftDeleted(
+      client.from('negotiations').select('*').eq('id', negotiationId),
+    ).single();
 
     if (negError || !negotiation) {
       throw new NotFoundException(
@@ -849,11 +852,12 @@ export class NegotiationsService {
     let restoredQuantity: number | null = null;
 
     if (negotiation.status === 'accepted') {
-      const { data: linkedOrder } = await client
-        .from('orders')
-        .select('*')
-        .eq('negotiation_id', negotiationId)
-        .maybeSingle();
+      const { data: linkedOrder } = await excludeSoftDeleted(
+        client
+          .from('orders')
+          .select('*')
+          .eq('negotiation_id', negotiationId),
+      ).maybeSingle();
 
       if (linkedOrder) {
         if (linkedOrder.status === 'delivered') {
@@ -904,6 +908,158 @@ export class NegotiationsService {
         status: 'rejected',
         ...(restoredQuantity !== null ? { restoredQuantity } : {}),
       },
+    };
+  }
+
+  // ─── 7. Soft-Delete Negotiation (Participant or Admin) ──────────────────────
+
+  async remove(
+    negotiationId: string,
+    userId: string,
+    userRole?: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: negotiation, error: negError } = await excludeSoftDeleted(
+      client.from('negotiations').select('*').eq('id', negotiationId),
+    ).single();
+
+    if (negError || !negotiation) {
+      throw new NotFoundException(
+        `Negotiation with ID "${negotiationId}" not found`,
+      );
+    }
+
+    const isParticipant =
+      negotiation.buyer_id === userId ||
+      negotiation.farmer_id === userId ||
+      userRole?.toUpperCase() === 'ADMIN';
+
+    if (!isParticipant) {
+      throw new ForbiddenException(
+        'Access denied: You are not a participant in this negotiation',
+      );
+    }
+
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+    if (negotiation.status === 'accepted' && !isAdmin) {
+      throw new BadRequestException(
+        'Cannot delete an accepted negotiation. Reject or cancel the linked order first.',
+      );
+    }
+
+    const deletedAt = new Date().toISOString();
+
+    // Cascade soft-delete associated offers
+    await excludeSoftDeleted(
+      client
+        .from('negotiation_offers')
+        .update(
+          buildSoftDeletePayload(userId, {
+            table: 'negotiation_offers',
+            now: deletedAt,
+          }),
+        )
+        .eq('negotiation_id', negotiationId),
+    );
+
+    const { error: deleteErr } = await excludeSoftDeleted(
+      client
+        .from('negotiations')
+        .update(
+          buildSoftDeletePayload(userId, {
+            table: 'negotiations',
+            now: deletedAt,
+          }),
+        )
+        .eq('id', negotiationId),
+    );
+
+    if (deleteErr) {
+      this.logger.error(
+        `Failed to soft-delete negotiation ${negotiationId}`,
+        deleteErr,
+      );
+      throw new InternalServerErrorException('Failed to delete negotiation');
+    }
+
+    return {
+      success: true,
+      message: 'Negotiation deleted successfully',
+    };
+  }
+
+  // ─── 8. Soft-Delete Negotiation Offer (Sender or Admin) ─────────────────────
+
+  async removeOffer(
+    negotiationId: string,
+    offerId: string,
+    userId: string,
+    userRole?: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: negotiation, error: negError } = await excludeSoftDeleted(
+      client.from('negotiations').select('*').eq('id', negotiationId),
+    ).single();
+
+    if (negError || !negotiation) {
+      throw new NotFoundException(
+        `Negotiation with ID "${negotiationId}" not found`,
+      );
+    }
+
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+    if (
+      (negotiation.status === 'accepted' ||
+        negotiation.status === 'rejected') &&
+      !isAdmin
+    ) {
+      throw new BadRequestException(
+        `Cannot delete an offer on a ${negotiation.status} negotiation`,
+      );
+    }
+
+    const { data: offer, error: offerError } = await excludeSoftDeleted(
+      client
+        .from('negotiation_offers')
+        .select('*')
+        .eq('id', offerId)
+        .eq('negotiation_id', negotiationId),
+    ).single();
+
+    if (offerError || !offer) {
+      throw new NotFoundException(
+        `Offer with ID "${offerId}" not found in negotiation "${negotiationId}"`,
+      );
+    }
+
+    if (offer.sender_id !== userId && !isAdmin) {
+      throw new ForbiddenException(
+        'Only the offer sender or an admin can delete this offer',
+      );
+    }
+
+    const { error: deleteErr } = await excludeSoftDeleted(
+      client
+        .from('negotiation_offers')
+        .update(buildSoftDeletePayload(userId, { table: 'negotiation_offers' }))
+        .eq('id', offerId),
+    );
+
+    if (deleteErr) {
+      this.logger.error(
+        `Failed to soft-delete negotiation offer ${offerId}`,
+        deleteErr,
+      );
+      throw new InternalServerErrorException(
+        'Failed to delete negotiation offer',
+      );
+    }
+
+    return {
+      success: true,
+      message: 'Negotiation offer deleted successfully',
     };
   }
 }

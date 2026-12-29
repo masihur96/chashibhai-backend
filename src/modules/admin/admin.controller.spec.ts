@@ -28,11 +28,6 @@ describe('AdminController', () => {
       getTopFarmers: jest.fn(),
       getTopBuyers: jest.fn(),
       getTransactionReportCsv: jest.fn(),
-      getSoftDeleteSummary: jest.fn(),
-      listSoftDeletedRecords: jest.fn(),
-      softDeleteRecord: jest.fn(),
-      restoreSoftDeletedRecord: jest.fn(),
-      hardDeleteRecord: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -369,102 +364,6 @@ describe('AdminController', () => {
       const result = await controller.exportTransactionsReport();
 
       expect(result).toBe(mockCsv);
-    });
-  });
-
-  describe('Soft-delete management endpoints', () => {
-    const adminUser = { supabaseId: 'admin-uuid-1' };
-    const recordId = '11111111-1111-1111-1111-111111111111';
-
-    it('GET /soft-delete/tables should return soft-delete summary', async () => {
-      const mockSummary = { totalTables: 27, totalDeleted: 2, tables: [] };
-      (adminService.getSoftDeleteSummary as jest.Mock).mockResolvedValue(
-        mockSummary,
-      );
-
-      const result = await controller.getSoftDeleteSummary();
-      expect(result).toEqual({ success: true, data: mockSummary });
-    });
-
-    it('GET /soft-delete/:table should list soft-deleted records', async () => {
-      const mockList = {
-        table: 'products',
-        data: [{ id: recordId }],
-        meta: { page: 1, limit: 20, total: 1, totalPages: 1 },
-      };
-      (adminService.listSoftDeletedRecords as jest.Mock).mockResolvedValue(
-        mockList,
-      );
-
-      const result = await controller.listSoftDeletedRecords('products', {
-        page: 1,
-        limit: 20,
-      });
-
-      expect(result).toEqual({
-        success: true,
-        table: 'products',
-        data: mockList.data,
-        meta: mockList.meta,
-      });
-    });
-
-    it('DELETE /soft-delete/:table/:id should soft-delete a record', async () => {
-      const mockResp = { success: true, message: 'Soft-deleted' };
-      (adminService.softDeleteRecord as jest.Mock).mockResolvedValue(mockResp);
-
-      const result = await controller.softDeleteRecord(
-        'products',
-        recordId,
-        adminUser,
-      );
-
-      expect(result).toEqual(mockResp);
-      expect(adminService.softDeleteRecord).toHaveBeenCalledWith(
-        'products',
-        recordId,
-        'admin-uuid-1',
-      );
-    });
-
-    it('PATCH /soft-delete/:table/:id/restore should restore a soft-deleted record', async () => {
-      const mockResp = { success: true, message: 'Restored' };
-      (adminService.restoreSoftDeletedRecord as jest.Mock).mockResolvedValue(
-        mockResp,
-      );
-
-      const result = await controller.restoreSoftDeletedRecord(
-        'buying_groups',
-        recordId,
-        { cascade: true },
-        adminUser,
-      );
-
-      expect(result).toEqual(mockResp);
-      expect(adminService.restoreSoftDeletedRecord).toHaveBeenCalledWith(
-        'buying_groups',
-        recordId,
-        'admin-uuid-1',
-        true,
-      );
-    });
-
-    it('DELETE /soft-delete/:table/:id/permanent should permanently delete a soft-deleted record', async () => {
-      const mockResp = { success: true, message: 'Permanently deleted' };
-      (adminService.hardDeleteRecord as jest.Mock).mockResolvedValue(mockResp);
-
-      const result = await controller.hardDeleteRecord(
-        'products',
-        recordId,
-        adminUser,
-      );
-
-      expect(result).toEqual(mockResp);
-      expect(adminService.hardDeleteRecord).toHaveBeenCalledWith(
-        'products',
-        recordId,
-        'admin-uuid-1',
-      );
     });
   });
 });

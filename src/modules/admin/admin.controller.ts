@@ -410,7 +410,7 @@ export class AdminController {
     return { success: true, data };
   }
 
-  // ─── 16. Soft-Delete Management (All 27 Tables) ────────────────────────────
+  // ─── 16. Soft-Delete Management & Restore (Admin Only) ──────────────────────
 
   @Get('soft-delete/tables')
   @ApiOperation({
@@ -453,7 +453,7 @@ export class AdminController {
   @Patch('soft-delete/:table/:id/restore')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Restore a soft-deleted record in any table',
+    summary: 'Restore a soft-deleted record in any table (optional cascade)',
   })
   @ApiParam({ name: 'table', description: 'Database table name (e.g. products)' })
   @ApiParam({ name: 'id', description: 'Record UUID' })

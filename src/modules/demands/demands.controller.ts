@@ -240,6 +240,28 @@ export class DemandsController {
 
   // ─── 9. POST /:id/offers/:offerId/accept (Accept Offer → Create Order) ─────
 
+  @Delete(':id/offers/:offerId')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.FARMER, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Soft-delete a farmer offer on a demand post (Offer owner or Admin)',
+  })
+  @ApiParam({ name: 'id', description: 'Demand UUID' })
+  @ApiParam({ name: 'offerId', description: 'Offer UUID' })
+  @ApiResponse({
+    status: 200,
+    description: 'Demand offer soft-deleted successfully.',
+  })
+  async removeOffer(
+    @Param('id') demandId: string,
+    @Param('offerId') offerId: string,
+    @CurrentUser() user: any,
+  ) {
+    const { userId, role } = this.extractUser(user);
+    return this.demandsService.removeOffer(demandId, offerId, userId, role);
+  }
+
   @Post(':id/offers/:offerId/accept')
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard)

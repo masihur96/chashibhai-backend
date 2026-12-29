@@ -20,6 +20,10 @@ import {
   AdminWalletRequestFilterDto,
   VerifyWalletRequestDto,
 } from '../admin/dto/admin-wallet.dto';
+import {
+  buildSoftDeletePayload,
+  excludeSoftDeleted,
+} from '../../common/soft-delete/soft-delete.helper';
 
 export interface FormattedTransaction {
   id: string;
@@ -178,10 +182,9 @@ export class WalletService {
     }
 
     const client = this.supabaseService.getAdminClient();
-    const { data, error } = await client
-      .from('profiles')
-      .select(columns)
-      .in('id', uniqueIds);
+    const { data, error } = await excludeSoftDeleted(
+      client.from('profiles').select(columns).in('id', uniqueIds),
+    );
 
     if (error || !data) {
       this.logger.warn(
@@ -225,11 +228,12 @@ export class WalletService {
   }> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: profile, error: profErr } = await client
-      .from('profiles')
-      .select('id, name, wallet_balance')
-      .eq('id', userId)
-      .single();
+    const { data: profile, error: profErr } = await excludeSoftDeleted(
+      client
+        .from('profiles')
+        .select('id, name, wallet_balance')
+        .eq('id', userId),
+    ).single();
 
     if (profErr || !profile) {
       throw new NotFoundException(`User profile for "${userId}" not found`);
@@ -238,11 +242,10 @@ export class WalletService {
     const currentBalance = Number(profile.wallet_balance ?? 0.0);
 
     try {
-      const { data: existingWallet, error: walletErr } = await client
-        .from('wallets')
-        .select('*')
-        .eq('user_id', userId)
-        .maybeSingle();
+      const { data: existingWallet, error: walletErr } =
+        await excludeSoftDeleted(
+          client.from('wallets').select('*').eq('user_id', userId),
+        ).maybeSingle();
 
       if (walletErr) {
         return { profile, wallet: null };
@@ -284,11 +287,13 @@ export class WalletService {
     const client = this.supabaseService.getAdminClient();
 
     try {
-      const { data, error } = await client
-        .from('wallet_requests')
-        .select('type, amount')
-        .eq('user_id', userId)
-        .eq('status', 'pending');
+      const { data, error } = await excludeSoftDeleted(
+        client
+          .from('wallet_requests')
+          .select('type, amount')
+          .eq('user_id', userId)
+          .eq('status', 'pending'),
+      );
 
       if (error || !data) {
         return { pendingDeposits: 0, pendingWithdrawals: 0 };
@@ -597,11 +602,13 @@ export class WalletService {
     let activeEscrowCount = 0;
 
     try {
-      const { data: locks } = await client
-        .from('escrow_locks')
-        .select('id, status')
-        .eq('buyer_id', userId)
-        .eq('status', 'locked');
+      const { data: locks } = await excludeSoftDeleted(
+        client
+          .from('escrow_locks')
+          .select('id, status')
+          .eq('buyer_id', userId)
+          .eq('status', 'locked'),
+      );
       activeEscrowCount = locks?.length ?? 0;
     } catch {
       activeEscrowCount = 0;
@@ -648,13 +655,14 @@ export class WalletService {
     }
 
     // Prevent duplicate deposit submissions with the same transaction ID
-    const { data: existingReq, error: dupErr } = await client
-      .from('wallet_requests')
-      .select('id, status')
-      .eq('type', 'deposit')
-      .eq('transaction_id', transactionId)
-      .in('status', ['pending', 'approved'])
-      .limit(1);
+    const { data: existingReq, error: dupErr } = await excludeSoftDeleted(
+      client
+        .from('wallet_requests')
+        .select('id, status')
+        .eq('type', 'deposit')
+        .eq('transaction_id', transactionId)
+        .in('status', ['pending', 'approved']),
+    ).limit(1);
 
     if (!dupErr && existingReq && existingReq.length > 0) {
       throw new BadRequestException(
@@ -810,10 +818,12 @@ export class WalletService {
   async getMyWalletRequests(userId: string, query?: QueryWalletRequestDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let dbQuery = client
-      .from('wallet_requests')
-      .select('*', { count: 'exact' })
-      .eq('user_id', userId);
+    let dbQuery = excludeSoftDeleted(
+      client
+        .from('wallet_requests')
+        .select('*', { count: 'exact' })
+        .eq('user_id', userId),
+    );
 
     if (query?.type && query.type !== 'all') {
       dbQuery = dbQuery.eq('type', query.type);
@@ -859,11 +869,9 @@ export class WalletService {
   ): Promise<FormattedWalletRequest> {
     const client = this.supabaseService.getAdminClient();
 
-    const { data, error } = await client
-      .from('wallet_requests')
-      .select('*')
-      .eq('id', requestId)
-      .maybeSingle();
+    const { data, error } = await excludeSoftDeleted(
+      client.from('wallet_requests').select('*').eq('id', requestId),
+    ).maybeSingle();
 
     if (error) {
       if (error.code === '22P02') {
@@ -906,12 +914,69 @@ export class WalletService {
     });
   }
 
+  // ─── 4b. Soft-Delete Wallet Request (Owner or Admin) ────────────────────────
+
+  async removeWalletRequest(
+    requestId: string,
+    userId: string,
+    userRole?: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: existing, error: fetchErr } = await excludeSoftDeleted(
+      client.from('wallet_requests').select('*').eq('id', requestId),
+    ).maybeSingle();
+
+    if (fetchErr || !existing) {
+      throw new NotFoundException(
+        `Wallet request with ID "${requestId}" not found`,
+      );
+    }
+
+    const isOwner = existing.user_id === userId;
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+
+    if (!isOwner && !isAdmin) {
+      throw new ForbiddenException(
+        'Access denied: You do not own this wallet request',
+      );
+    }
+
+    if (existing.status === 'approved' && !isAdmin) {
+      throw new BadRequestException(
+        'Cannot delete an already approved wallet request',
+      );
+    }
+
+    const { error: deleteErr } = await excludeSoftDeleted(
+      client
+        .from('wallet_requests')
+        .update(buildSoftDeletePayload(userId, { table: 'wallet_requests' }))
+        .eq('id', requestId),
+    );
+
+    if (deleteErr) {
+      this.logger.error(
+        `Failed to soft-delete wallet request ${requestId}`,
+        deleteErr,
+      );
+      throw new InternalServerErrorException('Failed to delete wallet request');
+    }
+
+    return {
+      success: true,
+      message: 'Wallet request deleted successfully',
+    };
+  }
+
   // ─── 5. Admin: List All Wallets & Requests, and Verify Deposit/Withdraw ─────
 
   async adminListWallets(filter?: AdminWalletFilterDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let dbQuery = client.from('wallets').select('*', { count: 'exact' });
+    let dbQuery = excludeSoftDeleted(
+      client.from('wallets').select('*', { count: 'exact' }),
+    );
 
     if (filter?.status && filter.status !== 'all') {
       dbQuery = dbQuery.eq('status', filter.status);
@@ -975,9 +1040,9 @@ export class WalletService {
   async adminListWalletRequests(filter?: AdminWalletRequestFilterDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let dbQuery = client
-      .from('wallet_requests')
-      .select('*', { count: 'exact' });
+    let dbQuery = excludeSoftDeleted(
+      client.from('wallet_requests').select('*', { count: 'exact' }),
+    );
 
     if (filter?.type && filter.type !== 'all') {
       dbQuery = dbQuery.eq('type', filter.type);
@@ -1045,12 +1110,10 @@ export class WalletService {
   ) {
     const client = this.supabaseService.getAdminClient();
 
-    // 1. Fetch existing wallet request
-    const { data: request, error: fetchErr } = await client
-      .from('wallet_requests')
-      .select('*')
-      .eq('id', requestId)
-      .single();
+    // 1. Fetch existing active wallet request
+    const { data: request, error: fetchErr } = await excludeSoftDeleted(
+      client.from('wallet_requests').select('*').eq('id', requestId),
+    ).single();
 
     if (fetchErr || !request) {
       throw new NotFoundException(
@@ -1297,6 +1360,7 @@ export class WalletService {
           status: 'locked',
           created_at: new Date().toISOString(),
           deleted_at: null,
+          deleted_by: null,
         },
         { onConflict: 'order_id' },
       )
@@ -1448,10 +1512,12 @@ export class WalletService {
   async getTransactions(userId: string, query?: QueryTransactionDto) {
     const client = this.supabaseService.getAdminClient();
 
-    let dbQuery = client
-      .from('transactions')
-      .select('*', { count: 'exact' })
-      .eq('user_id', userId);
+    let dbQuery = excludeSoftDeleted(
+      client
+        .from('transactions')
+        .select('*', { count: 'exact' })
+        .eq('user_id', userId),
+    );
 
     if (query?.type && query.type !== 'all') {
       dbQuery = dbQuery.eq('type', query.type);
@@ -1490,11 +1556,9 @@ export class WalletService {
   async getEscrowLocks(userId: string) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data, error } = await client
-      .from('escrow_locks')
-      .select('*')
-      .eq('buyer_id', userId)
-      .order('created_at', { ascending: false });
+    const { data, error } = await excludeSoftDeleted(
+      client.from('escrow_locks').select('*').eq('buyer_id', userId),
+    ).order('created_at', { ascending: false });
 
     if (error) {
       this.logger.error(`Failed to get escrow locks for ${userId}`, error);
@@ -1509,11 +1573,9 @@ export class WalletService {
   async getEscrowByOrderId(orderId: string, userId: string, userRole?: string) {
     const client = this.supabaseService.getAdminClient();
 
-    const { data: order, error: orderErr } = await client
-      .from('orders')
-      .select('*')
-      .eq('id', orderId)
-      .single();
+    const { data: order, error: orderErr } = await excludeSoftDeleted(
+      client.from('orders').select('*').eq('id', orderId),
+    ).single();
 
     if (orderErr || !order) {
       throw new NotFoundException(`Order with ID "${orderId}" not found`);
@@ -1530,17 +1592,13 @@ export class WalletService {
       );
     }
 
-    const { data: lock } = await client
-      .from('escrow_locks')
-      .select('*')
-      .eq('order_id', orderId)
-      .maybeSingle();
+    const { data: lock } = await excludeSoftDeleted(
+      client.from('escrow_locks').select('*').eq('order_id', orderId),
+    ).maybeSingle();
 
-    const { data: transactions } = await client
-      .from('transactions')
-      .select('*')
-      .eq('order_id', orderId)
-      .order('created_at', { ascending: false });
+    const { data: transactions } = await excludeSoftDeleted(
+      client.from('transactions').select('*').eq('order_id', orderId),
+    ).order('created_at', { ascending: false });
 
     return {
       orderId,

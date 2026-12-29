@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  Delete,
   Body,
   Param,
   Query,
@@ -139,5 +140,23 @@ export class ReviewsController {
       success: true,
       data: reviews,
     };
+  }
+
+  // ─── 4. DELETE /:id (Soft-delete review, Reviewer or Admin) ─────────────────
+
+  @Delete(':id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({
+    summary: 'Soft-delete a review (Reviewer owner or Admin)',
+  })
+  @ApiParam({ name: 'id', description: 'Review UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Review deleted successfully.',
+  })
+  async remove(@Param('id') id: string, @CurrentUser() user: any) {
+    const { userId, role } = this.extractUser(user);
+    return this.reviewsService.remove(id, userId, role);
   }
 }

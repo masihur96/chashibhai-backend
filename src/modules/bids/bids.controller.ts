@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  Delete,
   Body,
   Param,
   UseGuards,
@@ -130,5 +131,24 @@ export class BidsController {
       success: true,
       data: bids,
     };
+  }
+
+  // ─── 5. DELETE /:id (Soft-Delete Bid, Role: Buyer Owner or Admin) ──────────
+
+  @Delete(':id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.BUYER, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Soft-delete a bid (Buyer owner or Admin)',
+  })
+  @ApiParam({ name: 'id', description: 'Bid UUID' })
+  @ApiResponse({
+    status: 200,
+    description: 'Bid soft-deleted successfully.',
+  })
+  async remove(@Param('id') id: string, @CurrentUser() user: any) {
+    const buyerId = this.extractBuyerId(user);
+    return this.bidsService.remove(id, buyerId, user?.role);
   }
 }

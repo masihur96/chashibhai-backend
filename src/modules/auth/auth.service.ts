@@ -20,6 +20,7 @@ import { OtpVerifyDto } from './dto/otp-verify.dto';
 import { RefreshDto } from './dto/refresh.dto';
 import { KycDto } from './dto/kyc.dto';
 import { PrismaService } from '../../prisma/prisma.service';
+import { excludeSoftDeleted } from '../../common/soft-delete/soft-delete.helper';
 
 interface AuthUserRecord {
   id: string;
@@ -234,13 +235,14 @@ export class AuthService {
 
   private async fetchProfileForAuth(userId: string) {
     const client = this.supabaseService.getAdminClient();
-    const { data: profile, error: profileError } = await client
-      .from('profiles')
-      .select(
-        'id, name, phone, role, is_verified, is_banned, nid_verified, wallet_balance, avatar_url',
-      )
-      .eq('id', userId)
-      .single();
+    const { data: profile, error: profileError } = await excludeSoftDeleted(
+      client
+        .from('profiles')
+        .select(
+          'id, name, phone, role, is_verified, is_banned, nid_verified, wallet_balance, avatar_url',
+        )
+        .eq('id', userId),
+    ).single();
 
     if (profileError || !profile) {
       throw new UnauthorizedException({
@@ -319,6 +321,7 @@ export class AuthService {
         role: params.role,
         status: 'PENDING',
         deleted_at: null,
+        deleted_by: null,
       },
       { onConflict: 'id' },
     );

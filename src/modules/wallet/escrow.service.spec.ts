@@ -845,11 +845,15 @@ describe('Buyer Wallet Reservation & Escrow System (All 18 Scenarios)', () => {
           return {
             insert: jest.fn().mockReturnThis(),
             select: jest.fn().mockReturnThis(),
-            update: jest.fn((payload: any) => ({
+            update: jest.fn(() => ({
               eq: jest.fn(async (_col: string, id: string) => {
-                if (payload?.deleted_at) {
-                  deletedOrders.push(id);
-                }
+                deletedOrders.push(id);
+                return { error: null };
+              }),
+            })),
+            delete: jest.fn(() => ({
+              eq: jest.fn(async (_col: string, id: string) => {
+                deletedOrders.push(id);
                 return { error: null };
               }),
             })),

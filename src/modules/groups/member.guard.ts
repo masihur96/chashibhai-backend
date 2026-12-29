@@ -6,6 +6,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
+import { excludeSoftDeleted } from '../../common/soft-delete/soft-delete.helper';
 
 @Injectable()
 export class MemberGuard implements CanActivate {
@@ -28,12 +29,10 @@ export class MemberGuard implements CanActivate {
 
     const client = this.supabaseService.getAdminClient();
 
-    // 1. Fetch group
-    const { data: group, error: groupErr } = await client
-      .from('buying_groups')
-      .select('*')
-      .eq('id', groupId)
-      .single();
+    // 1. Fetch active group
+    const { data: group, error: groupErr } = await excludeSoftDeleted(
+      client.from('buying_groups').select('*').eq('id', groupId),
+    ).single();
 
     if (groupErr || !group) {
       throw new NotFoundException(
@@ -44,13 +43,14 @@ export class MemberGuard implements CanActivate {
     const isCreator = group.created_by === userId;
     const isAdmin = user?.role?.toUpperCase() === 'ADMIN';
 
-    // 2. Fetch membership
-    const { data: member } = await client
-      .from('group_members')
-      .select('*')
-      .eq('group_id', groupId)
-      .eq('user_id', userId)
-      .maybeSingle();
+    // 2. Fetch active membership
+    const { data: member } = await excludeSoftDeleted(
+      client
+        .from('group_members')
+        .select('*')
+        .eq('group_id', groupId)
+        .eq('user_id', userId),
+    ).maybeSingle();
 
     const isMember = !!member;
 
