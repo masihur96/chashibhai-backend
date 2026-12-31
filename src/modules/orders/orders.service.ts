@@ -15,6 +15,7 @@ import { ProductsService } from '../products/products.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { QueryOrderDto } from './dto/query-order.dto';
 import { InvoiceDto } from './dto/invoice.dto';
+import { CreateOrderDto } from './dto/create-order.dto';
 import {
   buildSoftDeletePayload,
   excludeSoftDeleted,
@@ -128,6 +129,200 @@ export class OrdersService {
     };
   }
 
+  private async lockEscrowForOrder(params: {
+    orderId: string;
+    buyerId: string;
+    farmerId: string;
+    orderSource: string;
+    negotiationId?: string | null;
+    demandId?: string | null;
+    supplyId?: string | null;
+    amount: number;
+  }): Promise<void> {
+    const usePrismaEscrow =
+      this.escrowService &&
+      typeof (this.prisma as any)?.$transaction === 'function';
+
+    if (usePrismaEscrow) {
+      if (params.orderSource === 'negotiation' && params.negotiationId) {
+        await this.escrowService!.lockNegotiationPayment({
+          buyerId: params.buyerId,
+          farmerId: params.farmerId,
+          negotiationId: params.negotiationId,
+          orderId: params.orderId,
+          amount: params.amount,
+        });
+      } else if (params.orderSource === 'demand' && params.demandId) {
+        await this.escrowService!.lockDemandPayment({
+          buyerId: params.buyerId,
+          farmerId: params.farmerId,
+          demandId: params.demandId,
+          orderId: params.orderId,
+          amount: params.amount,
+        });
+      } else {
+        await this.escrowService!.lockDirectEscrow({
+          buyerId: params.buyerId,
+          farmerId: params.farmerId,
+          sourceType: 'direct',
+          sourceId: params.supplyId ?? null,
+          orderId: params.orderId,
+          amount: params.amount,
+        });
+      }
+      return;
+    }
+
+    await this.walletService.lockEscrow(
+      params.buyerId,
+      params.amount,
+      params.orderId,
+    );
+  }
+
+  // ─── 1a. Direct Order Creation & Confirmation (Buyer) ──────────────────────
+
+  async createDirectOrder(
+    buyerId: string,
+    dto: CreateOrderDto,
+  ): Promise<FormattedOrder> {
+    const productId = dto.productId ?? dto.supplyId;
+    if (!productId) {
+      throw new BadRequestException('productId or supplyId is required');
+    }
+
+    const client = this.supabaseService.getAdminClient();
+    const { data: product, error } = await excludeSoftDeleted(
+      client.from('products').select('*').eq('id', productId),
+    ).single();
+
+    if (error || !product) {
+      throw new NotFoundException(`Product with ID "${productId}" not found`);
+    }
+
+    if (product.farmer_id === buyerId) {
+      throw new ForbiddenException('You cannot order your own product');
+    }
+
+    if (product.status !== 'active') {
+      throw new BadRequestException(
+        `Product is not active (status: ${product.status})`,
+      );
+    }
+
+    const quantity = Number(dto.quantity ?? 1);
+    const finalPrice = Number(dto.finalPrice ?? product.minimum_price);
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      throw new BadRequestException('Quantity must be a positive number');
+    }
+    if (!Number.isFinite(finalPrice) || finalPrice <= 0) {
+      throw new BadRequestException('Price must be a positive number');
+    }
+
+    const totalAmount = Number((finalPrice * quantity).toFixed(2));
+
+    await this.productsService.deductQuantity(productId, quantity);
+
+    try {
+      return await this.create({
+        buyerId,
+        farmerId: product.farmer_id,
+        supplyId: productId,
+        finalPrice,
+        quantity,
+        totalAmount,
+        orderSource: 'direct',
+        status: 'confirmed',
+      });
+    } catch (err) {
+      try {
+        await this.productsService.restoreQuantity(productId, quantity);
+      } catch {
+        // best-effort quantity restore
+      }
+      throw err;
+    }
+  }
+
+  // ─── 1b. Confirm Pending Order + Lock Escrow (Buyer Only) ──────────────────
+
+  async confirmOrder(
+    orderId: string,
+    buyerId: string,
+    userRole?: string,
+  ): Promise<FormattedOrder> {
+    const client = this.supabaseService.getAdminClient();
+
+    const { data: order, error: findError } = await excludeSoftDeleted(
+      client.from('orders').select('*').eq('id', orderId),
+    ).single();
+
+    if (findError || !order) {
+      throw new NotFoundException(`Order with ID "${orderId}" not found`);
+    }
+
+    const isBuyer = order.buyer_id === buyerId;
+    const isAdmin = userRole?.toUpperCase() === 'ADMIN';
+    if (!isBuyer && !isAdmin) {
+      throw new ForbiddenException(
+        'Only the buyer can confirm this order',
+      );
+    }
+
+    if (order.status !== 'pending') {
+      throw new BadRequestException(
+        `Cannot confirm order with status "${order.status}". Must be "pending".`,
+      );
+    }
+
+    const subtotal = Number(
+      (Number(order.final_price ?? 0) * Number(order.quantity ?? 1)).toFixed(2),
+    );
+
+    // Lock escrow if not already locked
+    const { data: existingLock } = await excludeSoftDeleted(
+      client.from('escrow_locks').select('id, status').eq('order_id', orderId),
+    ).maybeSingle();
+
+    if (!existingLock) {
+      await this.lockEscrowForOrder({
+        orderId,
+        buyerId: order.buyer_id,
+        farmerId: order.farmer_id,
+        orderSource: order.order_source ?? 'direct',
+        negotiationId: order.negotiation_id ?? null,
+        demandId: order.demand_id ?? null,
+        supplyId: order.supply_id ?? null,
+        amount: subtotal,
+      });
+    }
+
+    const { data: updated, error: updateError } = await client
+      .from('orders')
+      .update({
+        status: 'confirmed',
+        escrow_status: 'locked',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', orderId)
+      .select()
+      .single();
+
+    if (updateError || !updated) {
+      this.logger.error(`Failed to confirm order ${orderId}`, updateError);
+      throw new InternalServerErrorException('Failed to confirm order');
+    }
+
+    await this.notificationsService.sendNotification(
+      order.farmer_id,
+      'Order Confirmed & Escrow Locked!',
+      `Buyer confirmed order #${orderId}. ৳${subtotal} is securely held in escrow.`,
+      { orderId, status: 'confirmed' },
+    );
+
+    return this.formatOrder(updated);
+  }
+
   // ─── 1. Create Order (Internal via NegotiationsService or DemandsService) ────
 
   async create(input: CreateOrderInput): Promise<FormattedOrder> {
@@ -190,44 +385,16 @@ export class OrdersService {
     // Lock escrow from buyer's wallet BEFORE confirming order; roll back order if lock fails
     if (!input.skipEscrowLock) {
       try {
-        const usePrismaEscrow =
-          this.escrowService &&
-          typeof (this.prisma as any)?.$transaction === 'function';
-
-        if (usePrismaEscrow) {
-          if (orderSource === 'negotiation' && input.negotiationId) {
-            await this.escrowService!.lockNegotiationPayment({
-              buyerId: input.buyerId,
-              farmerId: input.farmerId,
-              negotiationId: input.negotiationId,
-              orderId: createdOrder.id,
-              amount: subtotal,
-            });
-          } else if (orderSource === 'demand' && demandId) {
-            await this.escrowService!.lockDemandPayment({
-              buyerId: input.buyerId,
-              farmerId: input.farmerId,
-              demandId,
-              orderId: createdOrder.id,
-              amount: subtotal,
-            });
-          } else {
-            await this.escrowService!.lockDirectEscrow({
-              buyerId: input.buyerId,
-              farmerId: input.farmerId,
-              sourceType: 'direct',
-              sourceId: supplyId,
-              orderId: createdOrder.id,
-              amount: subtotal,
-            });
-          }
-        } else {
-          await this.walletService.lockEscrow(
-            input.buyerId,
-            subtotal,
-            createdOrder.id,
-          );
-        }
+        await this.lockEscrowForOrder({
+          orderId: createdOrder.id,
+          buyerId: input.buyerId,
+          farmerId: input.farmerId,
+          orderSource,
+          negotiationId: input.negotiationId ?? null,
+          demandId,
+          supplyId,
+          amount: subtotal,
+        });
       } catch (err: any) {
         this.logger.error(
           `Escrow lock failed for order ${createdOrder.id}: ${err.message}`,
@@ -371,9 +538,9 @@ export class OrdersService {
       );
     }
 
-    if (order.status !== 'pending') {
+    if (order.status !== 'pending' && order.status !== 'confirmed') {
       throw new BadRequestException(
-        `Cannot dispatch order with status "${order.status}". Must be "pending".`,
+        `Cannot dispatch order with status "${order.status}". Must be "pending" or "confirmed".`,
       );
     }
 

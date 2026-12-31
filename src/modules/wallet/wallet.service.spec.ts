@@ -499,6 +499,79 @@ describe('WalletService', () => {
       expect(notificationsMock.sendNotification).toHaveBeenCalledTimes(1);
     });
 
+    it('should sync wallets.available_balance and total_balance after deposit RPC succeeds', async () => {
+      const pendingReq = {
+        id: 'req-dep-sync',
+        wallet_id: 'wallet-1',
+        user_id: 'user-1',
+        type: 'deposit',
+        amount: 2000,
+        transaction_id: 'TRX-SYNC',
+        payment_method: 'bkash',
+        status: 'pending',
+        note: 'Deposit sync test',
+        created_at: '2026-12-31T10:00:00Z',
+        updated_at: '2026-12-31T10:00:00Z',
+      };
+      const approvedReq = { ...pendingReq, status: 'approved' };
+      const walletUpdateMock = jest.fn().mockReturnValue({
+        eq: jest.fn().mockResolvedValue({ data: null, error: null }),
+      });
+
+      clientMock.from.mockImplementation((table: string) => {
+        if (table === 'wallets') {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            maybeSingle: jest.fn().mockResolvedValue({
+              data: {
+                id: 'wallet-1',
+                reserved_balance: 100,
+                escrow_locked_balance: 400,
+              },
+              error: null,
+            }),
+            update: walletUpdateMock,
+          };
+        }
+        return {
+          select: jest.fn().mockReturnThis(),
+          update: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          is: jest.fn().mockReturnThis(),
+          single: jest
+            .fn()
+            .mockResolvedValueOnce({ data: pendingReq, error: null })
+            .mockResolvedValueOnce({ data: approvedReq, error: null })
+            .mockResolvedValueOnce({ data: approvedReq, error: null }),
+        };
+      });
+
+      clientMock.rpc.mockResolvedValueOnce({
+        data: {
+          previousBalance: 500,
+          newBalance: 2500,
+          transactionId: 'trx-sync-1',
+        },
+        error: null,
+      });
+
+      const result = await service.verifyWalletRequest(
+        'req-dep-sync',
+        'admin-1',
+        { status: 'approved' },
+      );
+
+      expect(result.newBalance).toBe(2500);
+      expect(walletUpdateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          balance: 2500,
+          available_balance: 2500,
+          total_balance: 3000,
+        }),
+      );
+    });
+
     it('should approve withdrawal request and deduct amount', async () => {
       const pendingReq = {
         id: 'req-wd-1',

@@ -321,6 +321,48 @@ export class WalletService {
   }
 
   /**
+   * Ensure wallets.available_balance and total_balance stay synced with profiles.wallet_balance
+   * after the Supabase update_wallet_balance RPC completes.
+   */
+  private async syncWalletsAfterRpc(
+    userId: string,
+    newBalance: number,
+  ): Promise<void> {
+    try {
+      const client = this.supabaseService.getAdminClient();
+      const { data: existingWallet } = await client
+        .from('wallets')
+        .select('id, reserved_balance, escrow_locked_balance')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (!existingWallet) {
+        return;
+      }
+
+      const curReserved = Number(existingWallet.reserved_balance ?? 0);
+      const curEscrow = Number(existingWallet.escrow_locked_balance ?? 0);
+      const nextTotal = Number(
+        (newBalance + curReserved + curEscrow).toFixed(2),
+      );
+
+      await client
+        .from('wallets')
+        .update({
+          balance: newBalance,
+          available_balance: newBalance,
+          total_balance: nextTotal,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('user_id', userId);
+    } catch (err: any) {
+      this.logger.warn(
+        `Best-effort wallet sync after RPC failed for ${userId}: ${err.message}`,
+      );
+    }
+  }
+
+  /**
    * Atomically update wallet balance (via RPC with direct query fallback) and log to transactions.
    */
   private async applyBalanceChange(
@@ -362,9 +404,11 @@ export class WalletService {
       );
 
       if (!rpcError && rpcResult) {
+        const newBalance = Number(rpcResult.newBalance);
+        await this.syncWalletsAfterRpc(userId, newBalance);
         return {
           previousBalance: Number(rpcResult.previousBalance ?? 0),
-          newBalance: Number(rpcResult.newBalance),
+          newBalance,
           transactionId: rpcResult.transactionId ?? null,
         };
       }

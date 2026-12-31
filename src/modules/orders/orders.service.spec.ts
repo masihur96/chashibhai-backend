@@ -518,4 +518,197 @@ describe('OrdersService', () => {
       expect(invoice.paymentStatus).toBe('settled');
     });
   });
+
+  describe('createDirectOrder', () => {
+    it('should deduct product quantity, create confirmed order, and lock escrow', async () => {
+      const product = {
+        id: 'prod-1',
+        farmer_id: 'farmer-1',
+        minimum_price: 50,
+        quantity: 20,
+        status: 'active',
+      };
+      const createdOrder = {
+        id: 'ord-direct-1',
+        supply_id: 'prod-1',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        final_price: 50,
+        quantity: 4,
+        commission: 4,
+        order_source: 'direct',
+        escrow_status: 'locked',
+        status: 'confirmed',
+        created_at: '2026-12-31T10:00:00Z',
+        updated_at: '2026-12-31T10:00:00Z',
+      };
+
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        is: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: product, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        insert: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: createdOrder, error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.createDirectOrder('buyer-1', {
+        productId: 'prod-1',
+        quantity: 4,
+      });
+
+      expect(result.id).toBe('ord-direct-1');
+      expect(result.status).toBe('confirmed');
+      expect(productsServiceMock.deductQuantity).toHaveBeenCalledWith(
+        'prod-1',
+        4,
+      );
+      expect(walletServiceMock.lockEscrow).toHaveBeenCalledWith(
+        'buyer-1',
+        200,
+        'ord-direct-1',
+      );
+    });
+
+    it('should restore product quantity if escrow lock fails', async () => {
+      const product = {
+        id: 'prod-1',
+        farmer_id: 'farmer-1',
+        minimum_price: 50,
+        quantity: 20,
+        status: 'active',
+      };
+      const createdOrder = {
+        id: 'ord-direct-2',
+        supply_id: 'prod-1',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        final_price: 50,
+        quantity: 4,
+        commission: 4,
+        status: 'confirmed',
+      };
+
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        is: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: product, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        insert: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: createdOrder, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        is: jest.fn().mockResolvedValue({ data: null, error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+      walletServiceMock.lockEscrow.mockRejectedValueOnce(
+        new BadRequestException('Insufficient wallet balance'),
+      );
+
+      await expect(
+        service.createDirectOrder('buyer-1', {
+          productId: 'prod-1',
+          quantity: 4,
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(productsServiceMock.restoreQuantity).toHaveBeenCalledWith(
+        'prod-1',
+        4,
+      );
+    });
+  });
+
+  describe('confirmOrder & dispatch', () => {
+    it('should confirm a pending order and lock escrow', async () => {
+      const pendingOrder = {
+        id: 'ord-pend-1',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        final_price: 100,
+        quantity: 3,
+        order_source: 'direct',
+        status: 'pending',
+        escrow_status: 'pending',
+      };
+      const confirmedOrder = {
+        ...pendingOrder,
+        status: 'confirmed',
+        escrow_status: 'locked',
+      };
+
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        is: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: pendingOrder, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        is: jest.fn().mockReturnThis(),
+        maybeSingle: jest.fn().mockResolvedValue({ data: null, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: confirmedOrder, error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.confirmOrder('ord-pend-1', 'buyer-1');
+
+      expect(result.status).toBe('confirmed');
+      expect(walletServiceMock.lockEscrow).toHaveBeenCalledWith(
+        'buyer-1',
+        300,
+        'ord-pend-1',
+      );
+    });
+
+    it('should allow farmer to dispatch a confirmed order', async () => {
+      const confirmedOrder = {
+        id: 'ord-conf-1',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        status: 'confirmed',
+      };
+      const dispatchedOrder = { ...confirmedOrder, status: 'dispatched' };
+
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        is: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: confirmedOrder, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        single: jest.fn().mockResolvedValue({ data: dispatchedOrder, error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.dispatch('ord-conf-1', 'farmer-1');
+      expect(result.status).toBe('dispatched');
+    });
+  });
 });

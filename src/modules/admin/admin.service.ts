@@ -567,8 +567,12 @@ export class AdminService {
       throw new InternalServerErrorException('Failed to update order status');
     }
 
-    // 2. Financial side-effects if status overridden to delivered or cancelled
-    if (newStatus === 'delivered' && previousStatus !== 'delivered') {
+    // 2. Financial side-effects if status overridden to delivered/completed or cancelled
+    if (
+      (newStatus === 'delivered' || newStatus === 'completed') &&
+      previousStatus !== 'delivered' &&
+      previousStatus !== 'completed'
+    ) {
       try {
         await this.walletService.releaseEscrow(orderId);
       } catch (e: any) {

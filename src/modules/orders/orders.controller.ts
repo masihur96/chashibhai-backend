@@ -22,6 +22,7 @@ import {
 import { OrdersService } from './orders.service';
 import { QueryOrderDto } from './dto/query-order.dto';
 import { InvoiceDto } from './dto/invoice.dto';
+import { CreateOrderDto } from './dto/create-order.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -44,7 +45,29 @@ export class OrdersController {
     return { userId, role: user?.role };
   }
 
-  // ─── 1. GET /my (List Own Orders, Role: Any) ────────────────────────────────
+  // ─── 1. POST / (Create & Confirm Direct Order, Buyer Only) ─────────────────
+
+  @Post()
+  @UseGuards(RolesGuard)
+  @Roles(Role.BUYER, Role.ADMIN)
+  @ApiOperation({
+    summary:
+      'Create and confirm a direct product order: deducts from buyer wallet and locks in escrow',
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Order created, confirmed, and escrow locked.',
+  })
+  async create(@CurrentUser() user: any, @Body() dto: CreateOrderDto) {
+    const { userId } = this.extractUser(user);
+    const order = await this.ordersService.createDirectOrder(userId, dto);
+    return {
+      success: true,
+      data: order,
+    };
+  }
+
+  // ─── 1b. GET /my (List Own Orders, Role: Any) ───────────────────────────────
 
   @Get('my')
   @ApiOperation({
@@ -106,6 +129,46 @@ export class OrdersController {
       success: true,
       data: order,
     };
+  }
+
+  // ─── 3b. PATCH/POST /:id/confirm (Confirm Pending Order + Lock Escrow) ─────
+
+  @Patch(':id/confirm')
+  @UseGuards(RolesGuard, OrderParticipantGuard)
+  @Roles(Role.BUYER, Role.ADMIN)
+  @ApiOperation({
+    summary:
+      'Confirm a pending order: deducts order amount from buyer wallet and locks in escrow',
+  })
+  @ApiParam({ name: 'id', description: 'Order UUID' })
+  @ApiResponse({
+    status: 200,
+    description: 'Order confirmed and escrow locked.',
+  })
+  async confirmPatch(@Param('id') id: string, @CurrentUser() user: any) {
+    const { userId, role } = this.extractUser(user);
+    const order = await this.ordersService.confirmOrder(id, userId, role);
+    return {
+      success: true,
+      data: order,
+    };
+  }
+
+  @Post(':id/confirm')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RolesGuard, OrderParticipantGuard)
+  @Roles(Role.BUYER, Role.ADMIN)
+  @ApiOperation({
+    summary:
+      'Confirm a pending order (POST alias): deducts order amount from buyer wallet and locks in escrow',
+  })
+  @ApiParam({ name: 'id', description: 'Order UUID' })
+  @ApiResponse({
+    status: 200,
+    description: 'Order confirmed and escrow locked.',
+  })
+  async confirmPost(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.confirmPatch(id, user);
   }
 
   // ─── 4. PATCH /:id/dispatch (Mark as Dispatched, Farmer Only) ───────────────
