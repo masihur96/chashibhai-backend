@@ -14,6 +14,7 @@ describe('OrdersController', () => {
       dispatch: jest.fn(),
       deliver: jest.fn(),
       cancel: jest.fn(),
+      reject: jest.fn(),
       generateInvoice: jest.fn(),
     };
 
@@ -148,6 +149,28 @@ describe('OrdersController', () => {
         'ord-1',
         'buyer-1',
         'buyer',
+      );
+    });
+  });
+
+  describe('PATCH /:id/reject', () => {
+    it('should reject order and refund escrow', async () => {
+      const mockRejected = { id: 'ord-1', status: 'cancelled' };
+      (ordersService.reject as jest.Mock).mockResolvedValue(mockRejected);
+
+      const result = await controller.rejectPatch('ord-1', {
+        sub: 'farmer-1',
+        role: 'farmer',
+      });
+
+      expect(result).toEqual({
+        success: true,
+        data: mockRejected,
+      });
+      expect(ordersService.reject).toHaveBeenCalledWith(
+        'ord-1',
+        'farmer-1',
+        'farmer',
       );
     });
   });

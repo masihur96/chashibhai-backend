@@ -90,7 +90,7 @@ export class OrdersService {
       quantity,
       commission,
       totalAmount,
-      status: raw.status ?? 'pending',
+      status: raw.status ?? 'confirmed',
       createdAt: raw.created_at,
       updatedAt: raw.updated_at,
       product: raw.products
@@ -274,9 +274,16 @@ export class OrdersService {
     }
 
     if (order.status !== 'pending') {
-      throw new BadRequestException(
-        `Cannot confirm order with status "${order.status}". Must be "pending".`,
-      );
+      throw new BadRequestException({
+        code:
+          order.status === 'confirmed'
+            ? 'ORDER_ALREADY_CONFIRMED'
+            : 'INVALID_ORDER_STATE_TRANSITION',
+        message:
+          order.status === 'confirmed'
+            ? `Order "${orderId}" is already confirmed with escrow locked.`
+            : `Cannot confirm order with status "${order.status}". Orders start directly in "confirmed" status.`,
+      });
     }
 
     const subtotal = Number(
@@ -355,6 +362,15 @@ export class OrdersService {
           ? 'demand'
           : 'direct');
 
+    const resolvedStatus = input.status ?? 'confirmed';
+    if (resolvedStatus === 'pending') {
+      throw new BadRequestException({
+        code: 'INVALID_ORDER_STATE',
+        message:
+          'Pending order state is disabled; orders must be created in "confirmed" status.',
+      });
+    }
+
     const payload = {
       supply_id: supplyId,
       demand_id: demandId,
@@ -366,7 +382,7 @@ export class OrdersService {
       commission,
       order_source: orderSource,
       escrow_status: 'locked',
-      status: input.status ?? 'pending',
+      status: resolvedStatus,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
@@ -542,10 +558,11 @@ export class OrdersService {
       );
     }
 
-    if (order.status !== 'pending' && order.status !== 'confirmed') {
-      throw new BadRequestException(
-        `Cannot dispatch order with status "${order.status}". Must be "pending" or "confirmed".`,
-      );
+    if (order.status !== 'confirmed') {
+      throw new BadRequestException({
+        code: 'INVALID_ORDER_STATE_TRANSITION',
+        message: `Cannot dispatch order with status "${order.status}". Order must be "confirmed".`,
+      });
     }
 
     const { data: updated, error: updateError } = await client
@@ -555,6 +572,7 @@ export class OrdersService {
         updated_at: new Date().toISOString(),
       })
       .eq('id', orderId)
+      .eq('status', 'confirmed')
       .select()
       .single();
 
@@ -600,10 +618,11 @@ export class OrdersService {
       );
     }
 
-    if (order.status !== 'dispatched' && order.status !== 'delivered') {
-      throw new BadRequestException(
-        `Order status is "${order.status}". Only dispatched orders can be confirmed as delivered.`,
-      );
+    if (order.status !== 'dispatched') {
+      throw new BadRequestException({
+        code: 'INVALID_ORDER_STATE_TRANSITION',
+        message: `Order status is "${order.status}". Only "dispatched" orders can be confirmed as delivered.`,
+      });
     }
 
     const usePrismaEscrow =
@@ -633,6 +652,7 @@ export class OrdersService {
         updated_at: new Date().toISOString(),
       })
       .eq('id', orderId)
+      .eq('status', 'dispatched')
       .select()
       .single();
 
@@ -655,12 +675,21 @@ export class OrdersService {
     return this.formatOrder(updated);
   }
 
-  // ─── 6. Cancel Order (Participant) ──────────────────────────────────────────
+  // ─── 6. Cancel / Reject Order (Participant) ──────────────────────────────────
+
+  async reject(
+    orderId: string,
+    userId: string,
+    userRole?: string,
+  ): Promise<FormattedOrder> {
+    return this.cancel(orderId, userId, userRole, 'reject');
+  }
 
   async cancel(
     orderId: string,
     userId: string,
     userRole?: string,
+    action: 'cancel' | 'reject' = 'cancel',
   ): Promise<FormattedOrder> {
     const client = this.supabaseService.getAdminClient();
 
@@ -684,15 +713,28 @@ export class OrdersService {
     }
 
     if (order.status === 'delivered' || order.status === 'completed') {
-      throw new BadRequestException('Cannot cancel an already delivered order');
+      throw new BadRequestException({
+        code: 'INVALID_ORDER_STATE_TRANSITION',
+        message: `Cannot ${action} an already ${order.status} order`,
+      });
     }
     if (order.status === 'disputed') {
-      throw new BadRequestException(
-        'Cannot cancel an order with an active dispute',
-      );
+      throw new BadRequestException({
+        code: 'ORDER_DISPUTED',
+        message: `Cannot ${action} an order with an active dispute`,
+      });
     }
-    if (order.status === 'cancelled') {
-      throw new BadRequestException('Order is already cancelled');
+    if (order.status === 'cancelled' || order.status === 'rejected') {
+      throw new BadRequestException({
+        code: 'ORDER_ALREADY_CANCELLED',
+        message: `Order is already ${order.status}`,
+      });
+    }
+    if (order.status !== 'confirmed' && order.status !== 'dispatched') {
+      throw new BadRequestException({
+        code: 'INVALID_ORDER_STATE_TRANSITION',
+        message: `Cannot ${action} order with status "${order.status}". Only "confirmed" or "dispatched" orders can be ${action === 'reject' ? 'rejected' : 'cancelled'}.`,
+      });
     }
 
     const usePrismaEscrow =
@@ -721,6 +763,7 @@ export class OrdersService {
           updated_at: new Date().toISOString(),
         })
         .eq('id', orderId)
+        .eq('status', order.status)
         .select()
         .single();
 
@@ -889,7 +932,12 @@ export class OrdersService {
     }
 
     const isAdmin = userRole?.toUpperCase() === 'ADMIN';
-    const deletableStatuses = new Set(['cancelled', 'delivered', 'completed']);
+    const deletableStatuses = new Set([
+      'cancelled',
+      'rejected',
+      'delivered',
+      'completed',
+    ]);
 
     if (!isAdmin && !deletableStatuses.has(String(order.status ?? ''))) {
       throw new BadRequestException(

@@ -131,19 +131,20 @@ export class OrdersController {
     };
   }
 
-  // ─── 3b. PATCH/POST /:id/confirm (Confirm Pending Order + Lock Escrow) ─────
+  // ─── 3b. PATCH/POST /:id/confirm (Deprecated — Direct Orders Start Confirmed) ─
 
   @Patch(':id/confirm')
   @UseGuards(RolesGuard, OrderParticipantGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({
+    deprecated: true,
     summary:
-      'Confirm a pending order: deducts order amount from buyer wallet and locks in escrow',
+      'Deprecated: Orders start as confirmed with escrow locked. Rejects already confirmed or non-pending orders with 400.',
   })
   @ApiParam({ name: 'id', description: 'Order UUID' })
   @ApiResponse({
-    status: 200,
-    description: 'Order confirmed and escrow locked.',
+    status: 400,
+    description: 'Order is already confirmed or cannot be confirmed.',
   })
   async confirmPatch(@Param('id') id: string, @CurrentUser() user: any) {
     const { userId, role } = this.extractUser(user);
@@ -159,13 +160,14 @@ export class OrdersController {
   @UseGuards(RolesGuard, OrderParticipantGuard)
   @Roles(Role.BUYER, Role.ADMIN)
   @ApiOperation({
+    deprecated: true,
     summary:
-      'Confirm a pending order (POST alias): deducts order amount from buyer wallet and locks in escrow',
+      'Deprecated (POST alias): Orders start as confirmed with escrow locked.',
   })
   @ApiParam({ name: 'id', description: 'Order UUID' })
   @ApiResponse({
-    status: 200,
-    description: 'Order confirmed and escrow locked.',
+    status: 400,
+    description: 'Order is already confirmed or cannot be confirmed.',
   })
   async confirmPost(@Param('id') id: string, @CurrentUser() user: any) {
     return this.confirmPatch(id, user);
@@ -298,11 +300,16 @@ export class OrdersController {
   @UseGuards(OrderParticipantGuard)
   @ApiOperation({
     summary:
-      'Reject order: cancels order and refunds escrow vault back into buyer wallet',
+      'Reject order: cancels order (only before delivered) and refunds escrow back into buyer wallet',
   })
   @ApiParam({ name: 'id', description: 'Order UUID' })
   async rejectPatch(@Param('id') id: string, @CurrentUser() user: any) {
-    return this.cancel(id, user);
+    const { userId, role } = this.extractUser(user);
+    const order = await this.ordersService.reject(id, userId, role);
+    return {
+      success: true,
+      data: order,
+    };
   }
 
   @Post(':id/reject')
@@ -310,11 +317,11 @@ export class OrdersController {
   @UseGuards(OrderParticipantGuard)
   @ApiOperation({
     summary:
-      'Reject order (POST alias): cancels order and refunds escrow vault back into buyer wallet',
+      'Reject order (POST alias): cancels order (only before delivered) and refunds escrow back into buyer wallet',
   })
   @ApiParam({ name: 'id', description: 'Order UUID' })
   async rejectPost(@Param('id') id: string, @CurrentUser() user: any) {
-    return this.cancel(id, user);
+    return this.rejectPatch(id, user);
   }
 
   // ─── 7. DELETE /:id (Soft-Delete Order, Participant or Admin) ───────────────

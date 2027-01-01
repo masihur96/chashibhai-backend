@@ -5,12 +5,30 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 export class QueryOrderDto {
   @ApiPropertyOptional({
     description: 'Filter by order status',
-    enum: ['pending', 'dispatched', 'delivered', 'cancelled', 'all'],
-    example: 'pending',
+    enum: [
+      'confirmed',
+      'dispatched',
+      'delivered',
+      'completed',
+      'cancelled',
+      'rejected',
+      'disputed',
+      'all',
+    ],
+    example: 'confirmed',
   })
   @IsOptional()
   @IsString()
-  @IsIn(['pending', 'dispatched', 'delivered', 'cancelled', 'all'])
+  @IsIn([
+    'confirmed',
+    'dispatched',
+    'delivered',
+    'completed',
+    'cancelled',
+    'rejected',
+    'disputed',
+    'all',
+  ])
   status?: string;
 
   @ApiPropertyOptional({ description: 'Page number', default: 1 })

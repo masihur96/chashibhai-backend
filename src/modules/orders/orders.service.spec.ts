@@ -207,18 +207,18 @@ describe('OrdersService', () => {
   });
 
   describe('dispatch', () => {
-    it('should allow farmer to dispatch pending order and notify buyer', async () => {
-      const pendingOrder = {
+    it('should allow farmer to dispatch confirmed order and notify buyer', async () => {
+      const confirmedOrder = {
         id: 'ord-1',
         buyer_id: 'buyer-1',
         farmer_id: 'farmer-1',
         final_price: 50,
         quantity: 5,
-        status: 'pending',
+        status: 'confirmed',
       };
 
       const dispatchedOrder = {
-        ...pendingOrder,
+        ...confirmedOrder,
         status: 'dispatched',
       };
 
@@ -228,7 +228,7 @@ describe('OrdersService', () => {
         eq: jest.fn().mockReturnThis(),
         single: jest
           .fn()
-          .mockResolvedValue({ data: pendingOrder, error: null }),
+          .mockResolvedValue({ data: confirmedOrder, error: null }),
       });
       fromMock.mockReturnValueOnce({
         update: jest.fn().mockReturnThis(),
@@ -249,6 +249,29 @@ describe('OrdersService', () => {
         'Order Dispatched!',
         expect.stringContaining('ord-1'),
         expect.any(Object),
+      );
+    });
+
+    it('should reject dispatching a pending order with BadRequestException', async () => {
+      const pendingOrder = {
+        id: 'ord-1',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        status: 'pending',
+      };
+
+      supabaseMock.getAdminClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest
+            .fn()
+            .mockResolvedValue({ data: pendingOrder, error: null }),
+        }),
+      });
+
+      await expect(service.dispatch('ord-1', 'farmer-1')).rejects.toThrow(
+        BadRequestException,
       );
     });
 
@@ -323,12 +346,12 @@ describe('OrdersService', () => {
       );
     });
 
-    it('should throw BadRequestException if order is not dispatched', async () => {
-      const pendingOrder = {
+    it('should throw BadRequestException if order is not dispatched (e.g. confirmed or already delivered)', async () => {
+      const confirmedOrder = {
         id: 'ord-1',
         buyer_id: 'buyer-1',
         farmer_id: 'farmer-1',
-        status: 'pending',
+        status: 'confirmed',
       };
 
       supabaseMock.getAdminClient.mockReturnValue({
@@ -337,7 +360,22 @@ describe('OrdersService', () => {
           eq: jest.fn().mockReturnThis(),
           single: jest
             .fn()
-            .mockResolvedValue({ data: pendingOrder, error: null }),
+            .mockResolvedValue({ data: confirmedOrder, error: null }),
+        }),
+      });
+
+      await expect(service.deliver('ord-1', 'buyer-1')).rejects.toThrow(
+        BadRequestException,
+      );
+
+      const deliveredOrder = { ...confirmedOrder, status: 'delivered' };
+      supabaseMock.getAdminClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest
+            .fn()
+            .mockResolvedValue({ data: deliveredOrder, error: null }),
         }),
       });
 
@@ -348,18 +386,18 @@ describe('OrdersService', () => {
   });
 
   describe('cancel', () => {
-    it('should cancel order, refund escrow to buyer, and notify other party', async () => {
-      const pendingOrder = {
+    it('should cancel confirmed order, refund escrow to buyer, and notify other party', async () => {
+      const confirmedOrder = {
         id: 'ord-1',
         buyer_id: 'buyer-1',
         farmer_id: 'farmer-1',
         final_price: 50,
         quantity: 5,
-        status: 'pending',
+        status: 'confirmed',
       };
 
       const cancelledOrder = {
-        ...pendingOrder,
+        ...confirmedOrder,
         status: 'cancelled',
       };
 
@@ -369,7 +407,7 @@ describe('OrdersService', () => {
         eq: jest.fn().mockReturnThis(),
         single: jest
           .fn()
-          .mockResolvedValue({ data: pendingOrder, error: null }),
+          .mockResolvedValue({ data: confirmedOrder, error: null }),
       });
       fromMock.mockReturnValueOnce({
         update: jest.fn().mockReturnThis(),
@@ -392,6 +430,45 @@ describe('OrdersService', () => {
         expect.stringContaining('ord-1'),
         expect.any(Object),
       );
+    });
+
+    it('should reject order before delivery and refund escrow', async () => {
+      const confirmedOrder = {
+        id: 'ord-rej-1',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        final_price: 50,
+        quantity: 5,
+        status: 'confirmed',
+      };
+
+      const cancelledOrder = {
+        ...confirmedOrder,
+        status: 'cancelled',
+      };
+
+      const fromMock = jest.fn();
+      fromMock.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        single: jest
+          .fn()
+          .mockResolvedValue({ data: confirmedOrder, error: null }),
+      });
+      fromMock.mockReturnValueOnce({
+        update: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        single: jest
+          .fn()
+          .mockResolvedValue({ data: cancelledOrder, error: null }),
+      });
+
+      supabaseMock.getAdminClient.mockReturnValue({ from: fromMock });
+
+      const result = await service.reject('ord-rej-1', 'farmer-1');
+      expect(result.status).toBe('cancelled');
+      expect(walletServiceMock.refundEscrow).toHaveBeenCalledWith('ord-rej-1');
     });
 
     it('should throw BadRequestException if order is already delivered', async () => {
@@ -680,6 +757,30 @@ describe('OrdersService', () => {
         300,
         'ord-pend-1',
       );
+    });
+
+    it('should reject confirmOrder on an already confirmed order with BadRequestException', async () => {
+      const confirmedOrder = {
+        id: 'ord-conf-dup',
+        buyer_id: 'buyer-1',
+        farmer_id: 'farmer-1',
+        status: 'confirmed',
+      };
+
+      supabaseMock.getAdminClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          is: jest.fn().mockReturnThis(),
+          single: jest
+            .fn()
+            .mockResolvedValue({ data: confirmedOrder, error: null }),
+        }),
+      });
+
+      await expect(
+        service.confirmOrder('ord-conf-dup', 'buyer-1'),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('should allow farmer to dispatch a confirmed order', async () => {
