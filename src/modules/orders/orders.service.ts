@@ -98,6 +98,8 @@ export class OrdersService {
             id: raw.products.id,
             productName: raw.products.product_name,
             unit: raw.products.unit,
+            grade: raw.products.grade ?? null,
+            gradeDescription: raw.products.grade_description ?? null,
             imageUrl: raw.products.image_url ?? null,
           }
         : undefined,
@@ -105,6 +107,8 @@ export class OrdersService {
         ? {
             id: raw.demand_posts.id,
             productName: raw.demand_posts.product_name,
+            grade: raw.demand_posts.grade ?? null,
+            gradeDescription: raw.demand_posts.grade_description ?? null,
             deliveryLocation: raw.demand_posts.delivery_location,
           }
         : undefined,

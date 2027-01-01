@@ -6,7 +6,8 @@ import {
   ForbiddenException,
   BadRequestException,
 } from '@nestjs/common';
-import { TradeType } from './dto/create-product.dto';
+import { TradeType, ProductGrade, CreateProductDto } from './dto/create-product.dto';
+import { globalValidationPipe } from '../../common/pipes/validation.pipe';
 
 describe('ProductsService', () => {
   let service: ProductsService;
@@ -83,6 +84,96 @@ describe('ProductsService', () => {
       expect(result.quantity).toBe(500);
       expect(result.minimumPrice).toBe(45.0);
       expect(result.tradeType).toBe('both');
+      expect(result.grade).toBeNull();
+      expect(result.gradeDescription).toBeNull();
+    });
+
+    it('should persist grade and gradeDescription when creating a product', async () => {
+      const mockProduct = {
+        id: 'prod-grade-1',
+        farmer_id: 'farmer-uuid',
+        product_name: 'Boro Rice',
+        quantity: 500,
+        unit: 'KG',
+        minimum_price: 45.0,
+        trade_type: 'both',
+        category: 'rice',
+        grade: 'A',
+        grade_description: 'Premium grain, <12% moisture',
+        status: 'active',
+        start_time: '2026-11-20T08:00:00.000Z',
+        end_time: '2026-11-25T20:00:00.000Z',
+        image_url: null,
+        created_at: '2026-11-18T10:00:00.000Z',
+      };
+
+      const insertMock = jest.fn().mockReturnThis();
+      supabaseMock.getAdminClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          insert: insertMock,
+          select: jest.fn().mockReturnThis(),
+          single: jest
+            .fn()
+            .mockResolvedValue({ data: mockProduct, error: null }),
+        }),
+      });
+
+      const result = await service.create('farmer-uuid', {
+        productName: 'Boro Rice',
+        quantity: 500,
+        unit: 'KG',
+        minimumPrice: 45.0,
+        tradeType: TradeType.BOTH,
+        category: 'rice',
+        grade: ProductGrade.A,
+        gradeDescription: '  Premium grain, <12% moisture  ',
+        startTime: '2026-11-20T08:00:00Z',
+        endTime: '2026-11-25T20:00:00Z',
+      });
+
+      expect(insertMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          grade: 'A',
+          grade_description: 'Premium grain, <12% moisture',
+        }),
+      );
+      expect(result.grade).toBe('A');
+      expect(result.gradeDescription).toBe('Premium grain, <12% moisture');
+      expect(result.grade_description).toBe('Premium grain, <12% moisture');
+    });
+
+    it('should validate grade values A, B, C and reject invalid grades in CreateProductDto', async () => {
+      const validDto = await globalValidationPipe.transform(
+        {
+          productName: 'Boro Rice',
+          quantity: 500,
+          minimumPrice: 45,
+          tradeType: 'both',
+          category: 'rice',
+          grade: 'b',
+          grade_description: 'Standard quality',
+          startTime: '2026-11-20T08:00:00Z',
+          endTime: '2026-11-25T20:00:00Z',
+        },
+        { type: 'body', metatype: CreateProductDto },
+      );
+      expect(validDto.grade).toBe('B');
+
+      await expect(
+        globalValidationPipe.transform(
+          {
+            productName: 'Boro Rice',
+            quantity: 500,
+            minimumPrice: 45,
+            tradeType: 'both',
+            category: 'rice',
+            grade: 'D',
+            startTime: '2026-11-20T08:00:00Z',
+            endTime: '2026-11-25T20:00:00Z',
+          },
+          { type: 'body', metatype: CreateProductDto },
+        ),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('should throw BadRequestException if endTime is before startTime', async () => {

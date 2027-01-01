@@ -11,9 +11,9 @@ import {
   ValidateIf,
   IsArray,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { TradeType } from './create-product.dto';
+import { ProductGrade, TradeType } from './create-product.dto';
 
 export class UpdateProductDto {
   @ApiPropertyOptional({
@@ -99,6 +99,36 @@ export class UpdateProductDto {
   @IsString()
   @MaxLength(100)
   category?: string;
+
+  @ApiPropertyOptional({
+    description: 'Product quality grade (A, B, or C)',
+    enum: ['A', 'B', 'C'],
+    example: 'A',
+  })
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.toUpperCase().trim() : value,
+  )
+  @IsIn(['A', 'B', 'C'])
+  grade?: ProductGrade;
+
+  @ApiPropertyOptional({
+    description: 'Description of the product quality grade',
+    example: 'Premium quality, uniform grain size, <12% moisture',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  gradeDescription?: string;
+
+  @ApiPropertyOptional({
+    description: 'Alias for gradeDescription (snake_case)',
+    example: 'Premium quality, uniform grain size, <12% moisture',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  grade_description?: string;
 
   @ApiPropertyOptional({
     description: 'Status of product listing',

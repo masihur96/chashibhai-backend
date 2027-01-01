@@ -8,9 +8,9 @@ import {
   IsUrl,
   MaxLength,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { DemandTradeType } from './create-demand.dto';
+import { DemandGrade, DemandTradeType } from './create-demand.dto';
 
 export class UpdateDemandDto {
   @ApiPropertyOptional({
@@ -122,6 +122,36 @@ export class UpdateDemandDto {
   @IsOptional()
   @IsIn(['auction', 'negotiation', 'both'])
   trade_type?: DemandTradeType;
+
+  @ApiPropertyOptional({
+    description: 'Required product quality grade (A, B, or C)',
+    enum: ['A', 'B', 'C'],
+    example: 'A',
+  })
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.toUpperCase().trim() : value,
+  )
+  @IsIn(['A', 'B', 'C'])
+  grade?: DemandGrade;
+
+  @ApiPropertyOptional({
+    description: 'Description of the required product quality grade',
+    example: 'Fresh harvest, uniform size, no bruising or rot',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  gradeDescription?: string;
+
+  @ApiPropertyOptional({
+    description: 'Alias for gradeDescription (snake_case)',
+    example: 'Fresh harvest, uniform size, no bruising or rot',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  grade_description?: string;
 
   @ApiPropertyOptional({
     description: 'Optional image reference URL',

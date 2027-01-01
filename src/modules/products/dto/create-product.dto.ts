@@ -12,13 +12,19 @@ import {
   ValidateIf,
   IsArray,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export enum TradeType {
   AUCTION = 'auction',
   NEGOTIATION = 'negotiation',
   BOTH = 'both',
+}
+
+export enum ProductGrade {
+  A = 'A',
+  B = 'B',
+  C = 'C',
 }
 
 export class CreateProductDto {
@@ -118,6 +124,36 @@ export class CreateProductDto {
   @IsString()
   @MaxLength(100)
   category!: string;
+
+  @ApiPropertyOptional({
+    description: 'Product quality grade (A, B, or C)',
+    enum: ['A', 'B', 'C'],
+    example: 'A',
+  })
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.toUpperCase().trim() : value,
+  )
+  @IsIn(['A', 'B', 'C'])
+  grade?: ProductGrade;
+
+  @ApiPropertyOptional({
+    description: 'Description of the product quality grade',
+    example: 'Premium quality, uniform grain size, <12% moisture',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  gradeDescription?: string;
+
+  @ApiPropertyOptional({
+    description: 'Alias for gradeDescription (snake_case)',
+    example: 'Premium quality, uniform grain size, <12% moisture',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  grade_description?: string;
 
   @ApiPropertyOptional({
     description: 'Start time of the listing in ISO 8601 format',

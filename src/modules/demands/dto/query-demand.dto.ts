@@ -7,9 +7,9 @@ import {
   IsNumber,
   IsIn,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { DemandTradeType } from './create-demand.dto';
+import { DemandGrade, DemandTradeType } from './create-demand.dto';
 
 export class QueryDemandDto {
   @ApiPropertyOptional({
@@ -102,6 +102,18 @@ export class QueryDemandDto {
   @IsOptional()
   @IsIn(['auction', 'negotiation', 'both'])
   trade_type?: DemandTradeType;
+
+  @ApiPropertyOptional({
+    description: 'Filter by quality grade (A, B, or C)',
+    enum: ['A', 'B', 'C'],
+    example: 'A',
+  })
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.toUpperCase().trim() : value,
+  )
+  @IsIn(['A', 'B', 'C'])
+  grade?: DemandGrade;
 
   @ApiPropertyOptional({
     description: 'Demand status',

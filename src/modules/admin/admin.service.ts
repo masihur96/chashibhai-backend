@@ -389,6 +389,8 @@ export class AdminService {
         minimumPrice: Number(p.minimum_price),
         tradeType: p.trade_type,
         category: p.category,
+        grade: p.grade ?? null,
+        gradeDescription: p.grade_description ?? null,
         status: p.status,
         imageUrl: p.image_url,
         startTime: p.start_time,

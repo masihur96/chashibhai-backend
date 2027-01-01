@@ -3,7 +3,8 @@ import { DemandsService } from './demands.service';
 import { OrdersService } from '../orders/orders.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SupabaseService } from '../supabase/supabase.service';
-import { DemandTradeType } from './dto/create-demand.dto';
+import { DemandTradeType, DemandGrade, CreateDemandDto } from './dto/create-demand.dto';
+import { globalValidationPipe } from '../../common/pipes/validation.pipe';
 import {
   NotFoundException,
   ForbiddenException,
@@ -95,6 +96,91 @@ describe('DemandsService', () => {
       expect(result.productName).toBe('Potatoes (Diamant)');
       expect(result.quantity).toBe(1000);
       expect(result.callingPrice).toBe(28.0);
+      expect(result.grade).toBeNull();
+      expect(result.gradeDescription).toBeNull();
+    });
+
+    it('should persist grade and grade_description when creating a demand', async () => {
+      const futureDate = new Date(Date.now() + 86400000).toISOString();
+      const mockCreated = {
+        id: 'dem-grade-1',
+        buyer_id: 'buyer-1',
+        product_name: 'Potatoes (Diamant)',
+        quantity: 1000,
+        calling_price: 28.0,
+        delivery_location: 'Dhaka',
+        expiry_time: futureDate,
+        trade_type: 'both',
+        grade: 'B',
+        grade_description: 'Medium size, clean skin',
+        status: 'active',
+        created_at: new Date().toISOString(),
+      };
+
+      const insertMock = jest.fn().mockReturnThis();
+      supabaseMock.getAdminClient.mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          insert: insertMock,
+          select: jest.fn().mockReturnThis(),
+          single: jest
+            .fn()
+            .mockResolvedValue({ data: mockCreated, error: null }),
+        }),
+      });
+
+      const result = await service.create('buyer-1', {
+        productName: 'Potatoes (Diamant)',
+        quantity: 1000,
+        callingPrice: 28.0,
+        deliveryLocation: 'Dhaka',
+        expiryTime: futureDate,
+        tradeType: DemandTradeType.BOTH,
+        grade: DemandGrade.B,
+        grade_description: 'Medium size, clean skin',
+      });
+
+      expect(insertMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          grade: 'B',
+          grade_description: 'Medium size, clean skin',
+        }),
+      );
+      expect(result.grade).toBe('B');
+      expect(result.gradeDescription).toBe('Medium size, clean skin');
+      expect(result.grade_description).toBe('Medium size, clean skin');
+    });
+
+    it('should validate grade values A, B, C and reject invalid grades in CreateDemandDto', async () => {
+      const futureDate = new Date(Date.now() + 86400000).toISOString();
+      const validDto = await globalValidationPipe.transform(
+        {
+          productName: 'Potatoes (Diamant)',
+          quantity: 1000,
+          callingPrice: 28,
+          deliveryLocation: 'Dhaka',
+          expiryTime: futureDate,
+          tradeType: 'both',
+          grade: 'c',
+          gradeDescription: 'Processing grade',
+        },
+        { type: 'body', metatype: CreateDemandDto },
+      );
+      expect(validDto.grade).toBe('C');
+
+      await expect(
+        globalValidationPipe.transform(
+          {
+            productName: 'Potatoes (Diamant)',
+            quantity: 1000,
+            callingPrice: 28,
+            deliveryLocation: 'Dhaka',
+            expiryTime: futureDate,
+            tradeType: 'both',
+            grade: 'Z',
+          },
+          { type: 'body', metatype: CreateDemandDto },
+        ),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('should throw BadRequestException if expiryTime is in the past', async () => {

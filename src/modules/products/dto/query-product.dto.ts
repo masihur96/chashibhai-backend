@@ -7,9 +7,9 @@ import {
   IsNumber,
   IsIn,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { TradeType } from './create-product.dto';
+import { ProductGrade, TradeType } from './create-product.dto';
 
 export class QueryProductDto {
   @ApiPropertyOptional({
@@ -34,6 +34,18 @@ export class QueryProductDto {
   @IsOptional()
   @IsString()
   category?: string;
+
+  @ApiPropertyOptional({
+    description: 'Filter by quality grade (A, B, or C)',
+    enum: ['A', 'B', 'C'],
+    example: 'A',
+  })
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.toUpperCase().trim() : value,
+  )
+  @IsIn(['A', 'B', 'C'])
+  grade?: ProductGrade;
 
   @ApiPropertyOptional({
     description: 'Filter by trade type',

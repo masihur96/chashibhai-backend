@@ -25,6 +25,9 @@ export interface FormattedProduct {
   minimumPrice: number;
   tradeType: TradeType;
   category: string;
+  grade: string | null;
+  gradeDescription: string | null;
+  grade_description?: string | null;
   status: string;
   startTime: string;
   endTime: string;
@@ -65,6 +68,9 @@ export class ProductsService {
       minimumPrice: Number(raw.minimum_price),
       tradeType: raw.trade_type,
       category: raw.category,
+      grade: raw.grade ?? null,
+      gradeDescription: raw.grade_description ?? null,
+      grade_description: raw.grade_description ?? null,
       status: raw.status ?? 'active',
       startTime: raw.start_time,
       endTime: raw.end_time,
@@ -100,6 +106,12 @@ export class ProductsService {
     const tradeType = dto.tradeType ?? dto.trade_type;
     const startTime = dto.startTime ?? dto.start_time;
     const endTime = dto.endTime ?? dto.end_time;
+    const grade = dto.grade ? dto.grade.toUpperCase().trim() : null;
+    const rawGradeDescription = dto.gradeDescription ?? dto.grade_description;
+    const gradeDescription =
+      rawGradeDescription !== undefined && rawGradeDescription !== null
+        ? rawGradeDescription.trim() || null
+        : null;
     const imageUrl =
       dto.imageUrl ??
       dto.image_url ??
@@ -143,6 +155,8 @@ export class ProductsService {
       minimum_price: minimumPrice,
       trade_type: tradeType,
       category: dto.category.toLowerCase().trim(),
+      grade,
+      grade_description: gradeDescription,
       start_time: startDate.toISOString(),
       end_time: endDate.toISOString(),
       image_url: imageUrl,
@@ -235,6 +249,11 @@ export class ProductsService {
         'category',
         `%${query.category.trim().toLowerCase()}%`,
       );
+    }
+
+    // Grade filter
+    if (query.grade) {
+      dbQuery = dbQuery.eq('grade', query.grade.toUpperCase().trim());
     }
 
     // Trade Type filter
@@ -333,6 +352,10 @@ export class ProductsService {
         'category',
         `%${query.category.trim().toLowerCase()}%`,
       );
+    }
+
+    if (query.grade) {
+      dbQuery = dbQuery.eq('grade', query.grade.toUpperCase().trim());
     }
 
     if (query.search?.trim()) {
@@ -439,6 +462,16 @@ export class ProductsService {
 
     if (dto.category !== undefined)
       updatePayload.category = dto.category.toLowerCase().trim();
+
+    if (dto.grade !== undefined) {
+      updatePayload.grade = dto.grade ? dto.grade.toUpperCase().trim() : null;
+    }
+
+    const gradeDescription = dto.gradeDescription ?? dto.grade_description;
+    if (gradeDescription !== undefined) {
+      updatePayload.grade_description =
+        gradeDescription !== null ? gradeDescription.trim() || null : null;
+    }
 
     if (dto.status !== undefined) updatePayload.status = dto.status;
 

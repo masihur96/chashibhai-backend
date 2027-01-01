@@ -29,6 +29,9 @@ export interface FormattedDemand {
   expiryTime: string;
   status: string;
   tradeType: DemandTradeType;
+  grade: string | null;
+  gradeDescription: string | null;
+  grade_description?: string | null;
   imageUrl: string | null;
   createdAt?: string;
   buyer?: any;
@@ -69,6 +72,9 @@ export class DemandsService {
       expiryTime: raw.expiry_time,
       status: raw.status ?? 'active',
       tradeType: raw.trade_type,
+      grade: raw.grade ?? null,
+      gradeDescription: raw.grade_description ?? null,
+      grade_description: raw.grade_description ?? null,
       imageUrl: raw.image_url ?? null,
       createdAt: raw.created_at,
       buyer: raw.profiles
@@ -125,6 +131,12 @@ export class DemandsService {
     const deliveryLocation = dto.deliveryLocation ?? dto.delivery_location;
     const expiryTime = dto.expiryTime ?? dto.expiry_time;
     const tradeType = dto.tradeType ?? dto.trade_type;
+    const grade = dto.grade ? dto.grade.toUpperCase().trim() : null;
+    const rawGradeDescription = dto.gradeDescription ?? dto.grade_description;
+    const gradeDescription =
+      rawGradeDescription !== undefined && rawGradeDescription !== null
+        ? rawGradeDescription.trim() || null
+        : null;
     const imageUrl = dto.imageUrl ?? dto.image_url ?? null;
 
     if (
@@ -155,6 +167,8 @@ export class DemandsService {
       delivery_location: deliveryLocation.trim(),
       expiry_time: expiryDate.toISOString(),
       trade_type: tradeType,
+      grade,
+      grade_description: gradeDescription,
       image_url: imageUrl,
       status: 'active',
     };
@@ -217,6 +231,10 @@ export class DemandsService {
       dbQuery = dbQuery.ilike('product_name', `%${search.trim()}%`);
     }
 
+    if (query.grade) {
+      dbQuery = dbQuery.eq('grade', query.grade.toUpperCase().trim());
+    }
+
     const minPrice = query.minPrice ?? query.min_price;
     if (minPrice !== undefined && !isNaN(minPrice)) {
       dbQuery = dbQuery.gte('calling_price', minPrice);
@@ -230,6 +248,10 @@ export class DemandsService {
     const tradeType = query.tradeType ?? query.trade_type;
     if (tradeType) {
       dbQuery = dbQuery.eq('trade_type', tradeType);
+    }
+
+    if (query.grade) {
+      dbQuery = dbQuery.eq('grade', query.grade.toUpperCase().trim());
     }
 
     const page = query.page && query.page > 0 ? query.page : 1;
@@ -279,6 +301,10 @@ export class DemandsService {
     const search = query.search ?? query.productName ?? query.product_name;
     if (search?.trim()) {
       dbQuery = dbQuery.ilike('product_name', `%${search.trim()}%`);
+    }
+
+    if (query.grade) {
+      dbQuery = dbQuery.eq('grade', query.grade.toUpperCase().trim());
     }
 
     const page = query.page && query.page > 0 ? query.page : 1;
@@ -386,6 +412,16 @@ export class DemandsService {
 
     const tradeType = dto.tradeType ?? dto.trade_type;
     if (tradeType !== undefined) updatePayload.trade_type = tradeType;
+
+    if (dto.grade !== undefined) {
+      updatePayload.grade = dto.grade ? dto.grade.toUpperCase().trim() : null;
+    }
+
+    const gradeDescription = dto.gradeDescription ?? dto.grade_description;
+    if (gradeDescription !== undefined) {
+      updatePayload.grade_description =
+        gradeDescription !== null ? gradeDescription.trim() || null : null;
+    }
 
     if (dto.status !== undefined) updatePayload.status = dto.status;
 

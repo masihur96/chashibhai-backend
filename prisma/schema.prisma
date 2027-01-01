@@ -86,9 +86,11 @@ model Product {
   quantity       Decimal   @db.Decimal(10, 2)
   unit           String?   @default("KG")
   minimum_price  Decimal   @db.Decimal(10, 2)
-  trade_type     String    // 'auction', 'negotiation', 'both'
-  category       String
-  status         String?   @default("active")
+  trade_type        String    // 'auction', 'negotiation', 'both'
+  category          String
+  grade             String?   // 'A', 'B', 'C'
+  grade_description String?
+  status            String?   @default("active")
   winner_id      String?   @db.Uuid
   winning_bid_id String?   @db.Uuid
   closed_at      DateTime? @db.Timestamptz
@@ -169,6 +171,8 @@ model DemandPost {
   expiry_time        DateTime  @db.Timestamptz
   status             String?   @default("active") // 'active', 'supplier_selected', 'fulfilled', 'expired', 'cancelled'
   trade_type         String    // 'auction', 'negotiation', 'both'
+  grade              String?   // 'A', 'B', 'C'
+  grade_description  String?
   image_url          String?
   selected_offer_id  String?   @db.Uuid
   selected_farmer_id String?   @db.Uuid
